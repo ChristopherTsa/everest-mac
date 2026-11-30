@@ -518,9 +518,41 @@ enum Noise {
 /// keyboard's acknowledgements to the run loop of the thread that opened the
 /// device, and the player waits for each ack (flow control). Opening it
 /// elsewhere made every wait time out — 11 × 20 ms per frame, ~4 fps.
+/// Which Mac effect each profile's slot 6 holds a frame of (a small file
+/// next to the config), so a frame is saved to flash only when it changed.
+enum Slot6Frame {
+    private static var url: URL { Config.directory.appendingPathComponent("slot6-frames.json") }
+
+    private static func load() -> [String: String] {
+        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+    }
+
+    private static func key(_ effect: LedEffect) -> String {
+        (try? JSONEncoder().encode(effect)).map { $0.base64EncodedString() } ?? ""
+    }
+
+    static func needsSave(profile: Int, effect: LedEffect) -> Bool {
+        load()[String(profile)] != key(effect)
+    }
+
+    static func saved(profile: Int, effect: LedEffect) {
+        var all = load()
+        all[String(profile)] = key(effect)
+        try? FileManager.default.createDirectory(at: Config.directory, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(all).write(to: url, options: .atomic)
+    }
+}
+
 final class LedPlayer {
-    private var running = false
+    /// Read from the player thread, written from the app: behind the lock.
+    private var _running = false
+    private var running: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _running }
+        set { lock.lock(); _running = newValue; lock.unlock() }
+    }
     private var thread: Thread?
+    /// Signalled when the player thread has left its loop.
+    private var finished: DispatchSemaphore?
     private var effect: LedEffect
     private let lock = NSLock()
     private(set) var lastFrame: LedRenderer.Frame = (
@@ -550,7 +582,12 @@ final class LedPlayer {
     func start(fps: Double = 30) {
         guard !running else { return }
         running = true
+        let done = DispatchSemaphore(value: 0)
+        finished = done
         thread = Thread { [weak self] in
+            defer { done.signal() }
+            // A player stopped just before may still be sending.
+            LedPlayer.waitForStopped()
             guard let self else { return }
             let interval = 1.0 / max(1, min(60, fps))
             let t0 = Date()
@@ -563,7 +600,12 @@ final class LedPlayer {
             // writes fail, the session is dropped and reopened when it is back.
             // A Thread's own autorelease pool drains only when it exits:
             // each attempt and each frame gets a pool of its own.
+            var nightChecked = Date.distantPast
+            var night = false
             while self.running { autoreleasepool {
+                // An upload or a profile set-up owns the channel; at night the
+                // keys stay dark. Wait without opening the keyboard.
+                if FlashBusy.active || NightMode.active { Thread.sleep(forTimeInterval: 0.5); return }
                 guard let kb = try? Keyboard() else {
                     if !announced { self.onConnection?(false); announced = true }
                     Thread.sleep(forTimeInterval: 1)
@@ -575,10 +617,25 @@ final class LedPlayer {
                 kb.wake()
                 let stream = FrameStream(keyboard: kb)
                 stream.prepare()
+                // Keep a frame of this effect in slot 6's flash: entering the
+                // profile from the dial then shows it at once, not an old
+                // picture, while the player starts. Once per profile and
+                // effect (SaveFlash writes the flash).
+                if let p = stream.profile, Slot6Frame.needsSave(profile: Int(p), effect: self.currentEffect) {
+                    let effect = self.currentEffect
+                    stream.push(LedRenderer.render(effect, time: 0))
+                    kb.send(FirmwareLighting.saveFlash(slot: 6), wait: 1.3)
+                    Slot6Frame.saved(profile: Int(p), effect: effect)
+                }
                 var failures = 0
                 while self.running && failures < 5 { autoreleasepool {
                     // A picture upload owns the channel for a while.
                     if FlashBusy.active { Thread.sleep(forTimeInterval: 0.3); return }
+                    if Date().timeIntervalSince(nightChecked) >= 1 {
+                        nightChecked = Date()
+                        night = NightMode.active
+                    }
+                    if night { failures = 5; return }
                     let frameStart = Date()
                     let frame = LedRenderer.render(self.currentEffect, time: frameStart.timeIntervalSince(t0))
                     self.lock.lock(); self.lastFrame = frame; self.lock.unlock()
@@ -603,9 +660,27 @@ final class LedPlayer {
         thread?.start()
     }
 
+    /// Players told to stop whose thread may still be sending a last frame.
+    private static let stopLock = NSLock()
+    private static var stopping: [DispatchSemaphore] = []
+
+    /// Stops the player without blocking the caller. Whoever writes next calls
+    /// `waitForStopped()` first, off the main thread.
     func stop() {
         running = false
+        if let f = finished {
+            LedPlayer.stopLock.lock(); LedPlayer.stopping.append(f); LedPlayer.stopLock.unlock()
+        }
+        finished = nil
         thread = nil
+    }
+
+    /// Wait (up to `timeout`) until every stopped player has left its loop,
+    /// so the next write does not interleave with a last frame.
+    static func waitForStopped(timeout: TimeInterval = 1.5) {
+        stopLock.lock(); let list = stopping; stopping = []; stopLock.unlock()
+        let deadline = DispatchTime.now() + timeout
+        for s in list { _ = s.wait(timeout: deadline) }
     }
 
     /// Enter custom mode and push one frame (no animation), on the caller's
@@ -622,16 +697,30 @@ final class FrameStream {
     private let kb: Keyboard
     private var sent: [[UInt8]] = []
     private var bound = false
+    /// Last time the whole frame went out. A still effect sends nothing
+    /// while it does not change, so a replugged keyboard was never noticed
+    /// nor repainted: the full frame is sent again every 2 s.
+    private var lastFull = Date.distantPast
 
     init(keyboard: Keyboard) { kb = keyboard }
+
+    /// The profile the stream is on, once `prepare()` has read it.
+    private(set) var profile: UInt8?
 
     /// `SwitchProfile(profile, 6)` + `SwitchToCustomizeEffect(100)` — the
     /// Windows service's order. Brightness is applied when rendering.
     func prepare() {
-        let profile = kb.currentProfile()
-        kb.send(FirmwareLighting.switchProfile(profile, slot: 6), wait: 0.3)
-        usleep(120_000)
-        kb.send(Proto.packet([0x14, 0x2C, 0x0A, 0x00, 0xFF, 100, 0x00]), wait: 0.3)
+        // Unknown profile: stay on it rather than switch profile 1 to slot 6.
+        profile = kb.knownProfile()
+        // Already on slot 6 (the dial just switched to a Mac-effect profile):
+        // switching the slot again only makes the keyboard redraw everything.
+        // SwitchToCustomizeEffect is needed even then: without it the
+        // keyboard ignores the frames and the picture freezes.
+        if let profile, kb.lightingSlot() != 6 {
+            kb.send(FirmwareLighting.switchProfile(profile, slot: 6), wait: 0.3)
+            usleep(120_000)
+        }
+        kb.send(Proto.switchToCustomize(brightness: 100), wait: 0.3)
         usleep(120_000)
         sent = []
         bound = false
@@ -642,11 +731,14 @@ final class FrameStream {
     func push(_ frame: LedRenderer.Frame) -> Bool {
         var ok = true
         var packets: [[UInt8]] = []
-        for ix in 0..<8 {
+        // SDKDLL ChangeCustomizeStatic (FUN at 0x9020): 7 packets of 19 keys
+        // (378 bytes = the 126 key LEDs), byte 5 = 0x4B; the 8th packet this
+        // sent covered unused slots.
+        for ix in 0..<7 {
             var p = [UInt8](repeating: 0, count: 64)
             p[0] = 0x14; p[1] = 0x2C; p[2] = 0x00; p[3] = 0x01
-            p[4] = UInt8(ix); p[5] = 100
-            for i in 0..<19 {
+            p[4] = UInt8(ix); p[5] = 0x4B
+            for i in 0..<19 where ix * 19 + i < 126 {
                 let c = frame.main[ix * 19 + i]
                 p[7 + i * 3] = c.r; p[8 + i * 3] = c.g; p[9 + i * 3] = c.b
             }
@@ -662,6 +754,8 @@ final class FrameStream {
             }
             packets.append(p)
         }
+        if Date().timeIntervalSince(lastFull) >= 2 { sent = [] }
+        if sent.isEmpty { lastFull = Date() }
         for (n, p) in packets.enumerated() where sent.count != packets.count || sent[n] != p {
             do {
                 try kb.transport.write(p)
