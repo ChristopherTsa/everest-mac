@@ -457,4 +457,12 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(DialVolume.preset(for: 0, up: true), 0, "never below 0")
         XCTAssertEqual(DialVolume.preset(for: 1, up: false), 1, "never above 1")
     }
+
+    func testMediaKeyEventData() {
+        // NX_KEYTYPE_PLAY = 16: what the DialVolume tap decodes back.
+        XCTAssertEqual(ActionRunner.mediaKeyData(16, down: true), 0x0010_0A00)
+        XCTAssertEqual(ActionRunner.mediaKeyData(16, down: false), 0x0010_0B00)
+        XCTAssertEqual(DialVolume.volumeKey(data1: ActionRunner.mediaKeyData(0, down: true))?.key, .up)
+        XCTAssertEqual(DialVolume.volumeKey(data1: ActionRunner.mediaKeyData(1, down: false))?.pressed, false)
+    }
 }

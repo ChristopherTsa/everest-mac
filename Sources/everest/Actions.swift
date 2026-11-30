@@ -146,18 +146,24 @@ enum ActionRunner {
         up?.post(tap: .cghidEventTap)
     }
 
+    /// An aux-control-button event's `data1` (`NX_SUBTYPE_AUX_CONTROL_BUTTONS`):
+    /// key in the high 16 bits, then the state, `0x0A` pressed / `0x0B`
+    /// released. The state used to be shifted twice, which turned
+    /// play/pause (16) into key 26 and broke every media key.
+    static func mediaKeyData(_ id: Int, down: Bool) -> Int {
+        (id << 16) | ((down ? 0x0A : 0x0B) << 8)
+    }
+
     static func postMediaKey(_ id: Int) {
-        let flags = 0xA00
         for isDown in [true, false] {
-            let data1 = (id << 16) | (flags << 8) | (isDown ? 0x0A : 0x0B)
             guard let ev = NSEvent.otherEvent(with: .systemDefined,
                                               location: .zero,
-                                              modifierFlags: [],
+                                              modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(isDown ? 0xA00 : 0xB00)),
                                               timestamp: 0,
                                               windowNumber: 0,
                                               context: nil,
                                               subtype: 8,
-                                              data1: data1,
+                                              data1: mediaKeyData(id, down: isDown),
                                               data2: -1) else { continue }
             ev.cgEvent?.post(tap: .cghidEventTap)
         }
