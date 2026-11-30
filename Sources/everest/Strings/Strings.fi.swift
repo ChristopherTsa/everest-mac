@@ -125,7 +125,7 @@ extension L10n {
         "displays.keys.subtitle": "Neljä 72 × 72 -näyttöä numeronäppäimistön yläpuolella",
         "displays.keys.title": "Näyttönäppäimet",
         "displays.logoRestored": "Mountain-logo palautettu valitsimeen.",
-        "displays.metricsNote": "CPU, GPU, RAM, levy, verkko ja äänenvoimakkuus näyttävät daemonin lähettämät arvot (Järjestelmä-sivu).",
+        "displays.metricsNote": "CPU, GPU, APM, RAM, levy, verkko ja äänenvoimakkuus näyttävät daemonin lähettämät arvot (Järjestelmä-sivu).",
 
         // MARK: factory
         "factory.activityMonitor": "Toimintamonitori",

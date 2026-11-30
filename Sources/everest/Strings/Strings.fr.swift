@@ -125,7 +125,7 @@ extension L10n {
         "displays.keys.subtitle": "Quatre écrans 72 × 72 au-dessus du pavé numérique",
         "displays.keys.title": "Touches-écrans",
         "displays.logoRestored": "Logo Mountain restauré sur la molette.",
-        "displays.metricsNote": "CPU, GPU, RAM, disque, réseau et volume affichent les valeurs envoyées par le daemon (page Système).",
+        "displays.metricsNote": "CPU, GPU, APM, RAM, disque, réseau et volume affichent les valeurs envoyées par le daemon (page Système).",
 
         // MARK: factory
         "factory.activityMonitor": "Moniteur d'activité",

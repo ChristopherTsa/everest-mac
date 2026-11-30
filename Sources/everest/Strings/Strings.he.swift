@@ -125,7 +125,7 @@ extension L10n {
         "displays.keys.subtitle": "ארבעה מסכים בגודל 72 × 72 מעל מקלדת המספרים",
         "displays.keys.title": "מקשי תצוגה",
         "displays.logoRestored": "הלוגו של Mountain שוחזר בחוגה.",
-        "displays.metricsNote": "CPU, GPU, RAM, דיסק, רשת ועוצמת שמע מציגים את הערכים שה-daemon שולח (עמוד מערכת).",
+        "displays.metricsNote": "CPU, GPU, APM, RAM, דיסק, רשת ועוצמת שמע מציגים את הערכים שה-daemon שולח (עמוד מערכת).",
 
         // MARK: factory
         "factory.activityMonitor": "צג פעילות",

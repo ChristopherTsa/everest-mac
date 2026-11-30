@@ -125,7 +125,7 @@ extension L10n {
         "displays.keys.subtitle": "Fire 72 × 72-skjermer over det numeriske tastaturet",
         "displays.keys.title": "Skjermtaster",
         "displays.logoRestored": "Mountain-logoen er gjenopprettet på dreieknappen.",
-        "displays.metricsNote": "CPU, GPU, RAM, disk, nettverk og volum viser verdiene daemonen sender (siden System).",
+        "displays.metricsNote": "CPU, GPU, APM, RAM, disk, nettverk og volum viser verdiene daemonen sender (siden System).",
 
         // MARK: factory
         "factory.activityMonitor": "Aktivitetsmonitor",

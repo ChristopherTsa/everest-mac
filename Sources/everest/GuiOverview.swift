@@ -7,7 +7,14 @@ import SwiftUI
 struct DialFace: View {
     var mode: Proto.MainMode
     var clockStyle: String = "analog"
+    /// The app's 12 h / 24 h setting (`config.clockFormat == "12h"`), not the
+    /// system locale's: the preview must match what the keyboard is told.
+    var twelveHour: Bool = false
     var image: NSImage?
+    /// The Mac's values (the app's `liveSample`), what the dial is sent.
+    var sample = MetricsSample()
+    /// The lighting brightness (0…100), for the Brightness screen.
+    var brightness: Double = 100
 
     var body: some View {
         GeometryReader { geo in
@@ -24,7 +31,7 @@ struct DialFace: View {
                 case .clock:
                     TimelineView(.periodic(from: .now, by: 1)) { ctx in
                         if clockStyle == "digital" {
-                            DigitalClock(date: ctx.date, size: d)
+                            DigitalClock(date: ctx.date, size: d, twelveHour: twelveHour)
                         } else {
                             AnalogClock(date: ctx.date)
                         }
@@ -32,7 +39,7 @@ struct DialFace: View {
                 case .stopwatch, .timer:
                     ChronoFace(mode: mode, size: d)
                 default:
-                    MetricFace(mode: mode, size: d)
+                    MetricFace(mode: mode, size: d, sample: sample, brightness: brightness)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -84,9 +91,22 @@ struct AnalogClock: View {
 struct DigitalClock: View {
     var date: Date
     var size: CGFloat
+    var twelveHour: Bool = false
+
+    /// "HH:mm" or "h:mm" as the app is set, whatever the system locale's
+    /// hour cycle is (a 12-hour locale showed 12 h with the app on 24 h).
+    static func timeText(_ date: Date, twelveHour: Bool, calendar: Calendar = .current) -> String {
+        let c = calendar.dateComponents([.hour, .minute], from: date)
+        let h = c.hour ?? 0, m = c.minute ?? 0
+        if twelveHour {
+            return String(format: "%d:%02d", h % 12 == 0 ? 12 : h % 12, m)
+        }
+        return String(format: "%02d:%02d", h, m)
+    }
+
     var body: some View {
         VStack(spacing: size * 0.02) {
-            Text(date, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+            Text(DigitalClock.timeText(date, twelveHour: twelveHour))
                 .font(.system(size: size * 0.22, weight: .semibold, design: .rounded).monospacedDigit())
                 .foregroundStyle(.white)
             Text(date, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated))
@@ -99,22 +119,42 @@ struct DigitalClock: View {
 struct MetricFace: View {
     var mode: Proto.MainMode
     var size: CGFloat
+    var sample = MetricsSample()
+    var brightness: Double = 100
 
-    private var info: (String, String, Color, Double) {
+    private var info: (String, String, Color) {
         switch mode {
-        case .volume: return ("speaker.wave.2.fill", tr("metric.volume"), Theme.sky, 0.6)
-        case .cpu: return ("cpu", "CPU", Theme.emerald, 0.34)
-        case .gpu: return ("square.stack.3d.up.fill", "GPU", Theme.violet, 0.22)
-        case .hd: return ("internaldrive.fill", tr("metric.disk"), Theme.amber, 0.58)
-        case .network: return ("network", tr("metric.network"), Theme.cyan, 0.15)
-        case .ram: return ("memorychip.fill", "RAM", Theme.pink, 0.66)
-        case .brightness: return ("sun.max.fill", tr("mode.brightness"), Theme.amber, 0.75)
-        default: return ("gauge.medium", "APM", Theme.orange, 0.4)
+        case .volume: return ("speaker.wave.2.fill", tr("metric.volume"), Theme.sky)
+        case .cpu: return ("cpu", "CPU", Theme.emerald)
+        case .gpu: return ("square.stack.3d.up.fill", "GPU", Theme.violet)
+        case .hd: return ("internaldrive.fill", tr("metric.disk"), Theme.amber)
+        case .network: return ("network", tr("metric.network"), Theme.cyan)
+        case .ram: return ("memorychip.fill", "RAM", Theme.pink)
+        case .brightness: return ("sun.max.fill", tr("mode.brightness"), Theme.amber)
+        default: return ("gauge.medium", "APM", Theme.orange)
+        }
+    }
+
+    /// The gauge (0…1) and its text, from the values the dial is sent. APM
+    /// comes from the listener; without it there is no figure.
+    private var reading: (Double, String) {
+        func percent(_ v: Double) -> (Double, String) { (max(0, min(1, v / 100)), "\(Int(v.rounded()))%") }
+        switch mode {
+        case .volume: return percent(Double(sample.volumeLevel ?? 0))
+        case .cpu: return percent(Double(sample.cpu))
+        case .gpu: return percent(Double(sample.gpu))
+        case .hd: return percent(Double(sample.disk))
+        case .ram: return percent(Double(sample.ram))
+        case .network: return (min(1, Double(sample.networkMBs) / 100), "\(sample.networkMBs) MB/s")
+        case .brightness: return percent(brightness)
+        case .apm: return sample.apm.map { (min(1, Double($0) / 300), "\($0)") } ?? (0, "—")
+        default: return (0, "—")
         }
     }
 
     var body: some View {
-        let (icon, label, color, v) = info
+        let (icon, label, color) = info
+        let (v, text) = reading
         ZStack {
             Circle().trim(from: 0.1, to: 0.9)
                 .stroke(Color.white.opacity(0.1), style: StrokeStyle(lineWidth: size * 0.06, lineCap: .round))
@@ -127,7 +167,7 @@ struct MetricFace: View {
                 .shadow(color: color.opacity(0.7), radius: size * 0.04)
             VStack(spacing: size * 0.02) {
                 Image(systemName: icon).font(.system(size: size * 0.12, weight: .semibold)).foregroundStyle(color)
-                Text("\(Int(v * 100))%").font(.system(size: size * 0.16, weight: .bold, design: .rounded))
+                Text(text).font(.system(size: size * (text.count > 5 ? 0.12 : 0.16), weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
                 Text(label).font(.system(size: size * 0.06, weight: .bold)).foregroundStyle(.white.opacity(0.55))
             }
@@ -181,6 +221,7 @@ struct OverviewPage: View {
                     .buttonStyle(.secondary)
                 }
                 .padding(.horizontal, 18)
+                .padding(.top, 10)
                 .padding(.bottom, 16)
             }
             .background(SurfaceBackground(radius: 18))
@@ -209,6 +250,8 @@ struct OverviewPage: View {
                     }
                 }
                 .frame(height: 76)
+                // The action row sits at the bottom of every tile.
+                Spacer(minLength: 0)
                 HStack {
                     Text(model.source == .firmware ? model.firmwareLighting.effect.title : model.effect.kind.title)
                         .font(.ui(15, .semibold))
@@ -218,24 +261,30 @@ struct OverviewPage: View {
                 }
             }
         }
-        .frame(maxHeight: .infinity, alignment: .top)
     }
 
     private var dialTile: some View {
         Card(tr("device.dial"), subtitle: tr("overview.dialSubtitle"), icon: Section.displays.icon, tint: Section.displays.tint) {
-            HStack(spacing: 14) {
-                DialBezel(size: 92) {
-                    DialFace(mode: Proto.MainMode(rawValue: model.config.mainDisplayMode) ?? .clock,
-                             clockStyle: model.config.clockStyle, image: model.dialImage)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 14) {
+                    DialBezel(size: 76) {
+                        DialFace(mode: Proto.MainMode(rawValue: model.config.mainDisplayMode) ?? .clock,
+                                 clockStyle: model.config.clockStyle,
+                                 twelveHour: model.config.clockFormat == "12h", image: model.dialImage,
+                                 sample: model.liveSample, brightness: model.dialBrightnessPreview)
+                    }
+                    Spacer(minLength: 0)
                 }
-                VStack(alignment: .leading, spacing: 8) {
+                .frame(height: 76)
+                Spacer(minLength: 0)
+                HStack {
                     Text(DisplaysPage.modeTitle(model.config.mainDisplayMode))
                         .font(.ui(15, .semibold)).foregroundStyle(Theme.text)
+                    Spacer()
                     Button(tr("common.configure")) { model.section = .displays }.buttonStyle(.compact())
                 }
             }
         }
-        .frame(maxHeight: .infinity, alignment: .top)
     }
 
     private var buttonsTile: some View {
@@ -253,13 +302,14 @@ struct OverviewPage: View {
                         .frame(maxWidth: .infinity)
                     }
                 }
+                .frame(height: 76)
+                Spacer(minLength: 0)
                 HStack {
                     Spacer()
                     Button(tr("common.configure")) { model.section = .buttons }.buttonStyle(.compact())
                 }
             }
         }
-        .frame(maxHeight: .infinity, alignment: .top)
     }
 }
 

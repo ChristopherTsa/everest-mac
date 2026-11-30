@@ -125,7 +125,7 @@ extension L10n {
         "displays.keys.subtitle": "Fyra 72 × 72-skärmar ovanför det numeriska tangentbordet",
         "displays.keys.title": "Skärmtangenter",
         "displays.logoRestored": "Mountain-logotypen har återställts på ratten.",
-        "displays.metricsNote": "CPU, GPU, RAM, disk, nätverk och volym visar värdena som daemonen skickar (sidan System).",
+        "displays.metricsNote": "CPU, GPU, APM, RAM, disk, nätverk och volym visar värdena som daemonen skickar (sidan System).",
 
         // MARK: factory
         "factory.activityMonitor": "Aktivitetskontroll",

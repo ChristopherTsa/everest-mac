@@ -125,7 +125,7 @@ extension L10n {
         "displays.keys.subtitle": "숫자 패드 위의 72 × 72 화면 4개",
         "displays.keys.title": "디스플레이 키",
         "displays.logoRestored": "다이얼에 Mountain 로고를 복원했습니다.",
-        "displays.metricsNote": "CPU, GPU, RAM, 디스크, 네트워크, 볼륨에는 데몬이 보내는 값이 표시됩니다 (시스템 페이지).",
+        "displays.metricsNote": "CPU, GPU, APM, RAM, 디스크, 네트워크, 볼륨에는 데몬이 보내는 값이 표시됩니다 (시스템 페이지).",
 
         // MARK: factory
         "factory.activityMonitor": "활성 상태 보기",

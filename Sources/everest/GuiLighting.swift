@@ -45,6 +45,8 @@ struct LightingPage: View {
                 }
                 .frame(width: 320)
             }
+            // Both cards end on the same line.
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 

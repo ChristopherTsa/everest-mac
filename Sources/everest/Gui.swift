@@ -186,6 +186,10 @@ final class EverestAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         }
         // Diagnostic hook: render every page to PNG files in this folder, then quit.
         if let dir = ProcessInfo.processInfo.environment["EVEREST_SNAPSHOT"] {
+            // EVEREST_SNAPSHOT_HEIGHT: a taller window, to see a whole page.
+            if let h = ProcessInfo.processInfo.environment["EVEREST_SNAPSHOT_HEIGHT"].flatMap(Double.init) {
+                window.setContentSize(NSSize(width: window.contentLayoutRect.width, height: h))
+            }
             snapshotPages(into: dir, sections: Section.allCases)
         }
     }
@@ -252,6 +256,7 @@ struct RootView: View {
                             .padding(.bottom, 28)
                             .frame(maxWidth: 1200)
                             .frame(maxWidth: .infinity)
+                            .background(OverlayScrollers())
                     }
                     StatusBar(model: model)
                 }
@@ -278,6 +283,39 @@ struct RootView: View {
         case .system: SystemPage(model: model)
         }
     }
+}
+
+/// Keeps the page's scroll bar over the content. With a mouse plugged in,
+/// macOS's automatic setting gives scroll views a 15 pt bar that takes width
+/// from the page only when it overflows: pages shifted sideways between tabs.
+/// Overlay bars take no width (they show while scrolling). AppKit puts every
+/// scroll view back to the preferred style when it changes, so it is applied
+/// again then.
+struct OverlayScrollers: NSViewRepresentable {
+    final class Probe: NSView {
+        private var observer: NSObjectProtocol?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+            guard observer == nil, window != nil else { return }
+            observer = NotificationCenter.default.addObserver(
+                forName: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                DispatchQueue.main.async { self?.apply() }
+            }
+        }
+
+        func apply() {
+            guard let scroll = enclosingScrollView, scroll.scrollerStyle != .overlay else { return }
+            scroll.scrollerStyle = .overlay
+        }
+
+        deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+    }
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) { view.apply() }
 }
 
 /// Dark canvas with a soft glow tinted by whatever the keyboard shows.
@@ -575,7 +613,9 @@ struct KeyboardHero: View {
                            paintable: paintable,
                            onPaint: { model.paintKey($0) }) {
                 DialFace(mode: Proto.MainMode(rawValue: model.config.mainDisplayMode) ?? .clock,
-                         clockStyle: model.config.clockStyle, image: model.dialImage)
+                         clockStyle: model.config.clockStyle,
+                         twelveHour: model.config.clockFormat == "12h", image: model.dialImage,
+                         sample: model.liveSample, brightness: model.dialBrightnessPreview)
             }
             .padding(.horizontal, 8)
         }

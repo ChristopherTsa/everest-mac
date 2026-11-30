@@ -58,7 +58,9 @@ struct DisplaysPage: View {
                             Circle().fill(tint.opacity(0.18)).blur(radius: 40).frame(width: 220, height: 220)
                             DialBezel(size: 210) {
                                 DialFace(mode: Proto.MainMode(rawValue: model.config.mainDisplayMode) ?? .clock,
-                                         clockStyle: model.config.clockStyle, image: model.dialImage)
+                                         clockStyle: model.config.clockStyle,
+                                         twelveHour: model.config.clockFormat == "12h", image: model.dialImage,
+                                         sample: model.liveSample, brightness: model.dialBrightnessPreview)
                             }
                         }
                         Text(Self.modeTitle(model.config.mainDisplayMode))

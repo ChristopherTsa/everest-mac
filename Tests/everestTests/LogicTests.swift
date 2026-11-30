@@ -528,4 +528,15 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(DialVolume.volumeKey(data1: ActionRunner.mediaKeyData(0, down: true))?.key, .up)
         XCTAssertEqual(DialVolume.volumeKey(data1: ActionRunner.mediaKeyData(1, down: false))?.pressed, false)
     }
+
+    func testDigitalClockFollowsTheAppSetting() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        let date = cal.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 20, minute: 5))!
+        XCTAssertEqual(DigitalClock.timeText(date, twelveHour: false, calendar: cal), "20:05")
+        XCTAssertEqual(DigitalClock.timeText(date, twelveHour: true, calendar: cal), "8:05")
+        let midnight = cal.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 0, minute: 7))!
+        XCTAssertEqual(DigitalClock.timeText(midnight, twelveHour: true, calendar: cal), "12:07")
+        XCTAssertEqual(DigitalClock.timeText(midnight, twelveHour: false, calendar: cal), "00:07")
+    }
 }

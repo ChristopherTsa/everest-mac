@@ -125,7 +125,7 @@ extension L10n {
         "displays.keys.subtitle": "Vier 72 × 72-Displays über dem Ziffernblock",
         "displays.keys.title": "Display-Tasten",
         "displays.logoRestored": "Mountain-Logo auf dem Dial wiederhergestellt.",
-        "displays.metricsNote": "CPU, GPU, RAM, Datenträger, Netzwerk und Lautstärke zeigen die vom Daemon gesendeten Werte (Seite System).",
+        "displays.metricsNote": "CPU, GPU, APM, RAM, Datenträger, Netzwerk und Lautstärke zeigen die vom Daemon gesendeten Werte (Seite System).",
 
         // MARK: factory
         "factory.activityMonitor": "Aktivitätsanzeige",

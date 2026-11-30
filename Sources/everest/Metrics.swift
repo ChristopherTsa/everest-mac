@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import IOKit
 
-struct MetricsSample: Equatable {
+struct MetricsSample: Codable, Equatable {
     var cpu: UInt8 = 0
     var gpu: UInt8 = 0
     var disk: UInt8 = 0
@@ -13,6 +13,30 @@ struct MetricsSample: Equatable {
     var networkBytesPerSecond: Double = 0
     var ram: UInt8 = 0
     var volumeLevel: UInt8?
+    /// Key presses in the last minute: counted by `everest listen` only.
+    var apm: Int?
+}
+
+/// The values `everest listen` last sent to the dial (APM included), for the
+/// app's preview: a sample of the app's own would be taken at other moments
+/// and smoothed apart, and only the daemon counts key presses.
+enum SentSample {
+    static var url: URL { Config.directory.appendingPathComponent(".dial-sample") }
+
+    /// Written when a value changes, and at least every 10 s.
+    static func publish(_ s: MetricsSample) {
+        guard let data = try? JSONEncoder().encode(s) else { return }
+        try? FileManager.default.createDirectory(at: Config.directory, withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
+    }
+
+    /// Nil when older than 30 s (keyboard unplugged, listener stopped).
+    static func read() -> MetricsSample? {
+        guard let date = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
+              Date().timeIntervalSince(date) < 30,
+              let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(MetricsSample.self, from: data)
+    }
 }
 
 /// System metrics for the dial display: the same five slots the firmware

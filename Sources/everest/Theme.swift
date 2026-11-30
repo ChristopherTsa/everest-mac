@@ -116,7 +116,10 @@ struct Card<Content: View, Trailing: View>: View {
             content
         }
         .padding(padding)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // Its background takes the height a row gives it: cards side by side
+        // in a row with `.fixedSize(horizontal: false, vertical: true)` end on
+        // the same line (the background used to stop at the content).
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(SurfaceBackground())
     }
 }

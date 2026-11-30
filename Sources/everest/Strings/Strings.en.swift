@@ -125,7 +125,7 @@ extension L10n {
         "displays.keys.subtitle": "Four 72 × 72 screens above the numpad",
         "displays.keys.title": "Display keys",
         "displays.logoRestored": "Mountain logo restored on the dial.",
-        "displays.metricsNote": "CPU, GPU, RAM, disk, network and volume show the values sent by the daemon (System page).",
+        "displays.metricsNote": "CPU, GPU, APM, RAM, disk, network and volume show the values sent by the daemon (System page).",
 
         // MARK: factory
         "factory.activityMonitor": "Activity Monitor",

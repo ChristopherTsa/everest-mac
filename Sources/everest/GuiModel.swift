@@ -306,6 +306,16 @@ final class EverestModel: ObservableObject {
 
     /// Assign only a new value: every assignment to a `@Published` property
     /// re-evaluates every view of the window, even with the same value.
+    /// The dial shows a value read on the Mac (CPU, GPU, RAM, disk, network,
+    /// volume, APM): its preview in the app follows it.
+    var dialShowsMacValue: Bool {
+        guard let mode = Proto.MainMode(rawValue: config.mainDisplayMode) else { return false }
+        return [.cpu, .gpu, .ram, .hd, .network, .volume, .apm].contains(mode)
+    }
+
+    /// The lighting brightness the dial's Brightness screen shows.
+    var dialBrightnessPreview: Double { source == .mac ? effect.brightness : firmwareLighting.brightness }
+
     func update<T: Equatable>(_ key: ReferenceWritableKeyPath<EverestModel, T>, _ value: T) {
         if self[keyPath: key] != value { self[keyPath: key] = value }
     }
@@ -371,9 +381,11 @@ final class EverestModel: ObservableObject {
             update(\.launchAtLogin, status == .enabled)
             if status == .enabled, loginItemNote == tr("status.loginApproval") { update(\.loginItemNote, nil) }
         }
-        // Live keys are only drawn in the window: no sampling for nothing.
-        if windowShown, config.padButtons.contains(where: { $0.live != nil }) {
-            update(\.liveSample, Metrics.latest(maxAge: 1.5))
+        // Live pad keys and the dial's preview of a Mac value are only drawn
+        // in the window: no sampling for nothing.
+        if windowShown, config.padButtons.contains(where: { $0.live != nil }) || dialShowsMacValue {
+            // What the listener sent the dial, when it runs: the same figures.
+            update(\.liveSample, (daemonRunning ? SentSample.read() : nil) ?? Metrics.latest(maxAge: 1.5))
         }
         if config.padButtons.contains(where: { $0.live?.needsCodexBar == true }) {
             let access = CodexBarUsage.access

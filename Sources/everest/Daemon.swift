@@ -341,6 +341,8 @@ enum Daemon {
         var lastMetrics = Date.distantPast
         // What the dial shows (FW_EXTEND_INFO byMMDockMenuIndex, `11 14` byte 6).
         var dockMenu: UInt8?
+        var lastSent: MetricsSample?
+        var lastSentWrite = Date.distantPast
         if cfg.monitorMode { KeyRate.start(log: log) }
         var lastReply = Date()
         var lastDialFix = Date.distantPast
@@ -587,6 +589,14 @@ enum Daemon {
                 ]
                 for v in values where dockMenu == nil ? v.index < 5 : dockMenu == v.menu {
                     kb.sendMetric(index: v.index, value: v.value())
+                }
+                // The app previews these, not values of its own sampling.
+                var sent = m
+                sent.apm = KeyRate.perMinute
+                if sent != lastSent || now.timeIntervalSince(lastSentWrite) >= 10 {
+                    SentSample.publish(sent)
+                    lastSent = sent
+                    lastSentWrite = now
                 }
                 // As Base Camp: the volume only while the dial is on its
                 // Volume menu (0x41).

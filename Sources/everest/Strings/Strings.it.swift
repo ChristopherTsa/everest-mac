@@ -125,7 +125,7 @@ extension L10n {
         "displays.keys.subtitle": "Quattro schermi 72 × 72 sopra il tastierino numerico",
         "displays.keys.title": "Tasti con schermo",
         "displays.logoRestored": "Logo Mountain ripristinato sul dial.",
-        "displays.metricsNote": "CPU, GPU, RAM, disco, rete e volume mostrano i valori inviati dal daemon (pagina Sistema).",
+        "displays.metricsNote": "CPU, GPU, APM, RAM, disco, rete e volume mostrano i valori inviati dal daemon (pagina Sistema).",
 
         // MARK: factory
         "factory.activityMonitor": "Monitoraggio Attività",
