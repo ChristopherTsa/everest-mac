@@ -106,4 +106,13 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(Set(edges), Set(0..<LedLayout.sideLedCount))
         XCTAssertEqual(edges.count, LedLayout.sideLedCount)
     }
+
+    func testNumpadTopRowLabelsAndKeyCodes() {
+        XCTAssertEqual(KeyCodes.code("kp/"), 0x5F)
+        XCTAssertEqual(KeyCodes.code("kpdivide"), 0x5F)
+        LedLayout.use(.us)
+        let numLock = LedLayout.keys.first { $0.index == 6 }
+        XCTAssertEqual(numLock?.top, "NUM")
+        XCTAssertEqual(numLock?.label, "LOCK")
+    }
 }

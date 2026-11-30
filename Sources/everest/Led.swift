@@ -688,7 +688,7 @@ final class LedPlayer {
     static func applyOnce(_ effect: LedEffect, keyboard kb: Keyboard) {
         let stream = FrameStream(keyboard: kb)
         stream.prepare()
-        stream.push(LedRenderer.render(effect, time: 0))
+        stream.push(LedRenderer.render(effect, time: 0), verifyEcho: true)
     }
 }
 
@@ -726,9 +726,24 @@ final class FrameStream {
         bound = false
     }
 
+    private func writeChunk(_ p: [UInt8], timeout: TimeInterval) -> (wrote: Bool, acked: Bool) {
+        do {
+            try kb.transport.write(p)
+        } catch {
+            return (false, false)
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            guard let r = kb.transport.read(timeout: max(0.01, deadline.timeIntervalSinceNow)) else { break }
+            if r.count >= 2, r[0] == 0xFF, r[1] == 0xAA { return (true, false) }
+            if r.count >= 5, r[0] == p[0], r[1] == p[1], r[4] == p[4] { return (true, true) }
+        }
+        return (true, false)
+    }
+
     /// Sends what changed; false when a write failed (device gone).
     @discardableResult
-    func push(_ frame: LedRenderer.Frame) -> Bool {
+    func push(_ frame: LedRenderer.Frame, verifyEcho: Bool = false) -> Bool {
         var ok = true
         var packets: [[UInt8]] = []
         // SDKDLL ChangeCustomizeStatic (FUN at 0x9020): 7 packets of 19 keys
@@ -756,15 +771,17 @@ final class FrameStream {
         }
         if Date().timeIntervalSince(lastFull) >= 2 { sent = [] }
         if sent.isEmpty { lastFull = Date() }
+        var nextSent = sent.count == packets.count ? sent : [[UInt8]](repeating: [], count: packets.count)
         for (n, p) in packets.enumerated() where sent.count != packets.count || sent[n] != p {
-            do {
-                try kb.transport.write(p)
-            } catch {
-                ok = false
+            var result = writeChunk(p, timeout: verifyEcho ? 0.15 : 0.035)
+            if result.wrote, !result.acked, verifyEcho {
+                usleep(20_000)
+                result = writeChunk(p, timeout: 0.2)
             }
-            _ = kb.transport.read(timeout: 0.03)
+            if !result.wrote { ok = false }
+            nextSent[n] = result.acked ? p : []
         }
-        sent = ok ? packets : []   // resend everything after a failure
+        sent = ok ? nextSent : []   // resend unacked chunks on next frame; reset all after a write failure
         if ok, !bound {
             // Colours first, then bind every key to the static slot (§5.11.5).
             for chunk in 0..<3 {

@@ -171,7 +171,7 @@ enum LedLayout {
             L.append(Key(label: "D\(i + 1)", top: nil, index: nil, x: nx + CGFloat(i), y: 0.05,
                          w: 1, h: 0.9, zone: .display))
         }
-        np("NUM", 6, 0, y1, top: "LOCK")
+        np("LOCK", 6, 0, y1, top: "NUM")
         np("/", 24, 1, y1)
         np("*", 16, 2, y1)
         np("-", 15, 3, y1)

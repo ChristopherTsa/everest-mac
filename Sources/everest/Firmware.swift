@@ -226,7 +226,10 @@ extension Keyboard {
         if switchSlot, let profile = profile ?? knownProfile() {
             send(FirmwareLighting.switchProfile(profile, slot: slot))
         }
-        send(lighting.packet())
+        if send(lighting.packet()) == nil {
+            Thread.sleep(forTimeInterval: 0.12)
+            send(lighting.packet())
+        }
         if save { send(FirmwareLighting.saveFlash(slot: slot)) }
     }
 
