@@ -539,4 +539,43 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(DigitalClock.timeText(midnight, twelveHour: true, calendar: cal), "12:07")
         XCTAssertEqual(DigitalClock.timeText(midnight, twelveHour: false, calendar: cal), "00:07")
     }
+
+    // MARK: D-key actions from Base Camp
+
+    func testEveryAppShortcutIsAKnownCombo() {
+        let items = AppShortcuts.apps.flatMap { $0.sections.flatMap(\.items) }
+        XCTAssertGreaterThan(items.count, 70)
+        XCTAssertEqual(Set(items.map(\.key)).count, items.count, "duplicate key")
+        for item in items {
+            let parts = item.combo.split(separator: "+").map(String.init)
+            XCTAssertNotNil(ActionRunner.keyCombo(parts), item.combo)
+        }
+    }
+
+    func testHotkeySwitchKeepsBothCombos() {
+        XCTAssertTrue(HotkeySwitch.combos("cmd+c|cmd+v") == ("cmd+c", "cmd+v"))
+        XCTAssertTrue(HotkeySwitch.combos(" cmd+c | ") == ("cmd+c", ""))
+        XCTAssertTrue(HotkeySwitch.combos("") == ("", ""))
+        XCTAssertEqual(HotkeySwitch.value("a", "b"), "a|b")
+    }
+
+    func testMultiStepsRoundTripAndSkipWhatCannotRun() {
+        let steps = [MultiStep(type: "keypress", value: "cmd+c"), MultiStep(type: MultiStep.delay, value: "200"),
+                     MultiStep(type: "mouse", value: "right")]
+        let back = MultiStep.steps(MultiStep.value(steps))
+        XCTAssertEqual(back.map(\.type), steps.map(\.type))
+        XCTAssertEqual(back.map(\.value), steps.map(\.value))
+        XCTAssertNil(back[1].action)
+        XCTAssertNil(MultiStep(type: "multi", value: "[]").action, "no nesting")
+        XCTAssertTrue(MultiStep.steps("not json").isEmpty)
+    }
+
+    func testNewActionKindsDecodeByName() throws {
+        for (raw, kind) in [("switch", ActionKind.hotkeySwitch), ("multi", .multi), ("mouse", .mouse)] {
+            let a = try JSONDecoder().decode(ButtonAction.self, from: Data(#"{"type":"\#(raw)","value":""}"#.utf8))
+            XCTAssertEqual(a.type, kind)
+        }
+        XCTAssertEqual(ActionKind.startValue(.mouse), "left")
+        XCTAssertEqual(ActionKind.startValue(.multi), "[]")
+    }
 }

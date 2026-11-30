@@ -40,9 +40,9 @@ extension EverestModel {
     }
 
     func setButton(_ t: KeyTarget, name: String? = nil, type: ActionKind? = nil, value: String? = nil) {
-        // A profile key starts as "next profile" rather than keep, say, an
-        // app path; a Spotify key as play/pause.
-        let value = value ?? (type == .profile ? "next" : type == .spotify ? NowPlaying.Command.playpause.rawValue : nil)
+        // A new kind starts with a value of its own rather than keep, say,
+        // an app path (`ActionKind.startValue`).
+        let value = value ?? type.flatMap(ActionKind.startValue)
         guard t.isPad else { return setButton(t.index, name: name, type: type, value: value) }
         updatePadKey(t.index, typing: type == nil) { b in
             if let name { b.name = name }
@@ -101,5 +101,19 @@ extension EverestModel {
         // A live value (CPU, clock…) is a picture too: clear it as well.
         updatePadKey(t.index) { $0.iconPath = nil; $0.live = nil }
         drawPadKeys([t.index])
+    }
+}
+
+extension ActionKind {
+    /// What a key switched to this kind starts with; nil keeps the value.
+    static func startValue(_ kind: ActionKind) -> String? {
+        switch kind {
+        case .profile: return "next"
+        case .spotify: return NowPlaying.Command.playpause.rawValue
+        case .mouse: return MouseAction.left.rawValue
+        case .hotkeySwitch: return HotkeySwitch.value("", "")
+        case .multi: return MultiStep.value([])
+        default: return nil
+        }
     }
 }

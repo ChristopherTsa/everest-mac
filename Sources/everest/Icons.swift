@@ -69,6 +69,13 @@ struct ButtonPreset: Identifiable {
               category: .system, action: .init(type: .shell, value: "pmset displaysleepnow")),
         .init(id: "night", name: tr("action.night"), symbol: "moon.stars.fill", color: 0x1E1B4B,
               category: .system, action: .init(type: .night, value: "")),
+        .init(id: "sleep-mac", name: tr("preset.sleep"), symbol: "moon.zzz.fill", color: 0x5B21FF,
+              category: .system, action: .init(type: .shell, value: "pmset sleepnow")),
+        // macOS's own shut-down dialog: nothing closes without a click.
+        .init(id: "shutdown", name: tr("preset.shutdown"), symbol: "power", color: 0xFF3B30,
+              category: .system, action: .init(type: .shell, value: "osascript -e 'tell application \"loginwindow\" to «event aevtrsdn»'")),
+        .init(id: "force-quit", name: tr("preset.forceQuit"), symbol: "xmark.octagon.fill", color: 0xFF3B30,
+              category: .system, action: .init(type: .keypress, value: "cmd+alt+escape")),
 
         // Apps (open, or bring to the front if already open) — real app icons
         .init(id: "app-finder", name: "Finder", symbol: "folder.fill", color: blue,
@@ -87,6 +94,10 @@ struct ButtonPreset: Identifiable {
               category: .apps, action: .init(type: .app, value: "/System/Applications/Calendar.app")),
         .init(id: "app-notes", name: "Notes", symbol: "note.text", color: 0xFFB800,
               category: .apps, action: .init(type: .app, value: "/System/Applications/Notes.app")),
+        .init(id: "app-calculator", name: tr("preset.calculator"), symbol: "plusminus", color: 0x555555,
+              category: .apps, action: .init(type: .app, value: "/System/Applications/Calculator.app")),
+        .init(id: "app-activity", name: tr("preset.activityMonitor"), symbol: "waveform.path.ecg", color: 0x00C44F,
+              category: .apps, action: .init(type: .app, value: "/System/Applications/Utilities/Activity Monitor.app")),
 
         // Decorative
         .init(id: "star", name: tr("preset.star"), symbol: "star.fill", color: 0xFFB800, category: .decor, action: nil),

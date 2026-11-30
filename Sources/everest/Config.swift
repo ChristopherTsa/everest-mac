@@ -2,7 +2,16 @@ import Foundation
 
 /// What a screen key does. Stored in config.json by its raw value.
 enum ActionKind: String, Codable, CaseIterable {
-    case shell, url, app, open, keypress, text
+    case shell, url, app, open, keypress
+    /// Hotkey Switch (Base Camp): two key combos, "first|second", sent in
+    /// turn, one per press.
+    case hotkeySwitch = "switch"
+    /// Multi Action (Base Camp): several steps run in order, a JSON array of
+    /// `MultiStep` in the value.
+    case multi
+    /// A mouse button or wheel notch (`MouseAction`).
+    case mouse
+    case text
     /// Switch profile: value "next", "previous" or a profile id ("3").
     case profile
     /// Toggle night mode (`NightMode`): everything dark and muted, then back.

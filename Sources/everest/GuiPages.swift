@@ -422,6 +422,9 @@ extension ActionKind {
         case .app: return "app.dashed"
         case .open: return "folder.fill"
         case .keypress: return "command"
+        case .hotkeySwitch: return "arrow.left.arrow.right"
+        case .multi: return "list.number"
+        case .mouse: return "computermouse.fill"
         case .text: return "text.cursor"
         case .profile: return "square.stack.3d.up.fill"
         case .night: return "moon.fill"
@@ -437,6 +440,9 @@ extension ActionKind {
         case .app: return tr("action.app")
         case .open: return tr("action.open")
         case .keypress: return tr("action.keypress")
+        case .hotkeySwitch: return tr("action.switch")
+        case .multi: return tr("action.multi")
+        case .mouse: return tr("action.mouse")
         case .text: return tr("action.text")
         case .profile: return tr("action.profile")
         case .night: return tr("action.night")
@@ -452,7 +458,7 @@ extension ActionKind {
         case .open: return "~/Documents"
         case .keypress: return "cmd+shift+4 · mute · playpause"
         case .text: return tr("action.textToType")
-        case .app, .profile, .night, .spotify, .noAction: return ""
+        case .app, .profile, .night, .spotify, .hotkeySwitch, .multi, .mouse, .noAction: return ""
         }
     }
 }
@@ -523,6 +529,12 @@ struct ButtonEditorCard: View {
                 spotifyRow(value: action.value)
             } else if action.type == .app {
                 appRow(path: action.value)
+            } else if action.type == .mouse {
+                mouseRow(value: action.value)
+            } else if action.type == .hotkeySwitch {
+                switchRow(value: action.value)
+            } else if action.type == .multi {
+                MultiStepsEditor(model: model, target: target, tint: tint)
             } else if action.type == .night {
                 VStack(alignment: .leading, spacing: 8) {
                     Caption(tr("night.note"), icon: "moon.fill")
@@ -536,9 +548,16 @@ struct ButtonEditorCard: View {
             } else if action.type != .noAction {
                 VStack(alignment: .leading, spacing: 6) {
                     FieldLabel(action.type.title)
-                    StyledField(placeholder: action.type.placeholder, text: Binding(
-                        get: { model.button(target).action.value },
-                        set: { model.setButton(target, value: $0) }), icon: action.type.icon, monospaced: action.type != .text)
+                    HStack(spacing: 8) {
+                        StyledField(placeholder: action.type.placeholder, text: Binding(
+                            get: { model.button(target).action.value },
+                            set: { model.setButton(target, value: $0) }), icon: action.type.icon, monospaced: action.type != .text)
+                        if action.type == .keypress {
+                            AppShortcutsMenu { item in
+                                model.setButton(target, name: item.title, value: item.combo)
+                            }
+                        }
+                    }
                 }
             } else {
                 Caption(tr("buttons.noAction"))
@@ -589,6 +608,53 @@ struct ButtonEditorCard: View {
         .frame(height: 48)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surfaceSunken))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.stroke))
+    }
+
+    /// Which mouse button or wheel notch the key sends.
+    private func mouseRow(value: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: ActionKind.mouse.icon).font(.system(size: 18)).foregroundStyle(tint)
+                Picker("", selection: Binding(get: { MouseAction(rawValue: value) ?? .left },
+                                              set: { model.setButton(target, value: $0.rawValue) })) {
+                    ForEach(MouseAction.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(maxWidth: 260)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 48)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surfaceSunken))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.stroke))
+            Caption(tr("mouse.note"), icon: "info.circle")
+        }
+    }
+
+    /// Hotkey Switch: the two combos sent in turn.
+    private func switchRow(value: String) -> some View {
+        let combos = HotkeySwitch.combos(value)
+        return VStack(alignment: .leading, spacing: 8) {
+            ForEach([0, 1], id: \.self) { i in
+                HStack(spacing: 8) {
+                    FieldLabel(tr(i == 0 ? "switch.first" : "switch.second"))
+                        .frame(width: 96, alignment: .leading)
+                    StyledField(placeholder: ActionKind.keypress.placeholder, text: Binding(
+                        get: { i == 0 ? HotkeySwitch.combos(model.button(target).action.value).0
+                            : HotkeySwitch.combos(model.button(target).action.value).1 },
+                        set: { new in
+                            let c = HotkeySwitch.combos(model.button(target).action.value)
+                            model.setButton(target, value: i == 0 ? HotkeySwitch.value(new, c.1) : HotkeySwitch.value(c.0, new))
+                        }), icon: ActionKind.keypress.icon, monospaced: true)
+                    AppShortcutsMenu { item in
+                        model.setButton(target, value: i == 0 ? HotkeySwitch.value(item.combo, combos.1)
+                                        : HotkeySwitch.value(combos.0, item.combo))
+                    }
+                }
+            }
+            Caption(tr("switch.note"), icon: "arrow.left.arrow.right")
+        }
     }
 
     /// Which Spotify command the key runs; "play" takes a link or URI.
@@ -1222,6 +1288,142 @@ struct MRRCalendarCard: View {
                         error = tr("mrr.failed", "\(failure)")
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Base Camp's Zoom, Adobe and DaVinci Resolve shortcuts (`AppShortcuts`),
+/// one menu per app.
+struct AppShortcutsMenu: View {
+    let pick: (AppShortcuts.Item) -> Void
+
+    var body: some View {
+        Menu {
+            ForEach(AppShortcuts.apps) { app in
+                Menu(app.name) {
+                    ForEach(app.sections) { section in
+                        if let title = section.title {
+                            SwiftUI.Section(title) { items(section) }
+                        } else {
+                            items(section)
+                        }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "square.grid.2x2")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(tr("shortcuts.note"))
+    }
+
+    private func items(_ section: AppShortcuts.Section) -> some View {
+        ForEach(section.items) { item in
+            Button("\(item.title)    \(item.combo)") { pick(item) }
+        }
+    }
+}
+
+/// The steps of a Multi Action key, in order: actions and pauses.
+struct MultiStepsEditor: View {
+    @ObservedObject var model: EverestModel
+    let target: KeyTarget
+    let tint: Color
+
+    private var steps: [MultiStep] { MultiStep.steps(model.button(target).action.value) }
+
+    private func save(_ steps: [MultiStep]) { model.setButton(target, value: MultiStep.value(steps)) }
+
+    private func edit(_ i: Int, _ change: (inout MultiStep) -> Void) {
+        var all = steps
+        guard all.indices.contains(i) else { return }
+        change(&all[i])
+        save(all)
+    }
+
+    /// Every action a step can run, and the pause.
+    private static let kinds: [String] = ActionKind.allCases.filter { $0 != .multi && $0 != .noAction }.map(\.rawValue)
+        + [MultiStep.delay]
+
+    private static func title(_ kind: String) -> String {
+        kind == MultiStep.delay ? tr("multi.delay") : ActionKind(rawValue: kind)?.title ?? kind
+    }
+
+    private static func icon(_ kind: String) -> String {
+        kind == MultiStep.delay ? "hourglass" : ActionKind(rawValue: kind)?.icon ?? "questionmark"
+    }
+
+    /// What a new step of that kind starts with.
+    private static func start(_ kind: String) -> String {
+        if kind == MultiStep.delay { return "500" }
+        return ActionKind(rawValue: kind).flatMap(ActionKind.startValue) ?? ""
+    }
+
+    var body: some View {
+        let steps = steps
+        VStack(alignment: .leading, spacing: 8) {
+            if steps.isEmpty {
+                Caption(tr("multi.empty"))
+            }
+            ForEach(Array(steps.enumerated()), id: \.offset) { i, step in
+                HStack(spacing: 8) {
+                    Text("\(i + 1)").font(.ui(11, .bold)).foregroundStyle(tint).frame(width: 16)
+                    Picker("", selection: Binding(get: { step.type }, set: { k in
+                        edit(i) { $0.type = k; $0.value = Self.start(k) }
+                    })) {
+                        ForEach(Self.kinds, id: \.self) { k in
+                            Label(Self.title(k), systemImage: Self.icon(k)).tag(k)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 150)
+                    value(i, step)
+                    IconButton(icon: "minus.circle", help: tr("multi.remove")) {
+                        var all = self.steps
+                        if all.indices.contains(i) { all.remove(at: i) }
+                        save(all)
+                    }
+                }
+            }
+            HStack {
+                Button {
+                    save(self.steps + [MultiStep(type: ActionKind.keypress.rawValue, value: "")])
+                } label: { Label(tr("multi.add"), systemImage: "plus") }
+                    .buttonStyle(.compact())
+                Spacer()
+            }
+            Caption(tr("multi.note"), icon: "list.number")
+        }
+    }
+
+    @ViewBuilder
+    private func value(_ i: Int, _ step: MultiStep) -> some View {
+        let text = Binding(get: { self.steps.indices.contains(i) ? self.steps[i].value : "" },
+                           set: { v in edit(i) { $0.value = v } })
+        if step.type == MultiStep.delay {
+            HStack(spacing: 6) {
+                StyledField(placeholder: "500", text: text, icon: "hourglass", monospaced: true)
+                Text(tr("multi.ms")).font(.ui(11)).foregroundStyle(Theme.textSecondary)
+            }
+        } else if step.type == ActionKind.mouse.rawValue {
+            Picker("", selection: Binding(get: { MouseAction(rawValue: step.value) ?? .left },
+                                          set: { m in edit(i) { $0.value = m.rawValue } })) {
+                ForEach(MouseAction.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+        } else if step.type == ActionKind.night.rawValue {
+            Spacer()
+        } else {
+            let kind = ActionKind(rawValue: step.type)
+            StyledField(placeholder: kind?.placeholder ?? "", text: text, icon: kind?.icon ?? "questionmark",
+                        monospaced: kind != .text)
+            if kind == .keypress {
+                AppShortcutsMenu { item in edit(i) { $0.value = item.combo } }
             }
         }
     }

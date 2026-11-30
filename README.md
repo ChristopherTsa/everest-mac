@@ -23,7 +23,12 @@ and it keeps itself up to date.
   rain, …) with your own palettes, and per-key painting.
 - **Display keys D1–D4** — ready-made icons, any installed app's icon, or your
   own image, each with an action: shell command, URL, open/bring forward an
-  app, key combo, typed text. The keyboard's factory pictures can be restored.
+  app, key combo, typed text, a mouse button or wheel notch, a Hotkey Switch
+  (two combos in turn, one per press) or a Multi Action (several steps with
+  pauses, one press). As in Base Camp, the key-combo field offers Zoom,
+  Illustrator, Photoshop, Premiere Pro and DaVinci Resolve shortcuts (their
+  Mac versions), and the presets include sleep, shut down, force quit,
+  Calculator and Activity Monitor. The keyboard's factory pictures can be restored.
   A key can also show the track Spotify plays (as Base Camp's Spotify
   option): its cover, title, artist, or title and artist (either order),
   written to the key a few seconds into each track. Keys can run
