@@ -97,7 +97,7 @@ final class Keyboard {
         let deadline = Date().addingTimeInterval(1.0)
         while Date() < deadline {
             guard let p = transport.read(timeout: 0.4) else { return nil }
-            if p[0] == 0x11 && p.count > 1 && p[1] == 0x14 { return DeviceState(raw: p) }
+            if p[0] == 0x11 && p.count > 3 && p[1] == 0x14 && p[3] == 0x00 { return DeviceState(raw: p) }
             // 0x01 = button/key event, 0xff 0xaa = display refreshed
         }
         return nil
@@ -185,6 +185,9 @@ final class Keyboard {
         guard (1...5).contains(profile), let raw = state()?.raw,
               let p = Proto.profileDisplayBrightness(from: raw, profile: profile, dial: dial, numpad: numpad) else { return nil }
         let base = 23 + (profile - 1) * 2
+        if raw.count >= 33 && raw[base] == dial && raw[base + 1] == numpad {
+            return Array(raw[23...32])
+        }
         try? transport.write(p)
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline {

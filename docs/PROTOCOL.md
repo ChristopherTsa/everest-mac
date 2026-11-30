@@ -159,9 +159,10 @@ the screensaver and turn-off delays in seconds (LE).
 
 Night mode writes the dial mode switch above (on the mode the keyboard
 reports) with `80` in those ten bytes, reads the block back until it shows
-them, and puts `00` back in the morning. Echoing the reply itself with the
-write flag does not work: the reply has `01` at bytes 4 and 20 (dock and
-numpad attached) where a write has `02`, and the keyboard ignores it
+them, and puts `00` back in the morning. Bytes 4 (`byMMDockPlug`) and 20
+(`byNumpadPlug`) are attached-side bitmasks (`0x01` right, `0x02` left) and
+must be echoed verbatim as reported by the keyboard — forcing them to another
+value causes the firmware to ignore brightness changes on that module
 (verified on hardware). Any mode switch also writes `00` there, so it puts
 the screens back on. The
 keyboard takes up to a few seconds to apply a settings write and drops a

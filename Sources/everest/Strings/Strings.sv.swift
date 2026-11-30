@@ -91,6 +91,9 @@ extension L10n {
 
         // MARK: displays
         "displays.change": "Ändra…",
+        "displays.brightness.auto": "Auto",
+        "displays.brightness.failed": "Tangentbordet tog inte emot ändringen av skärmljusstyrkan.",
+        "displays.brightness.saved": "Skärmljusstyrka sparad i den här profilen.",
         "displays.chooseImage": "Välj en bild…",
         "displays.dial.subtitle": "Rund 240 × 204-skärm på mediadockan",
         "displays.display": "Visning",

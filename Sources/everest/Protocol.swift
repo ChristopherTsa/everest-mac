@@ -123,18 +123,15 @@ enum Proto {
     static let screensaverBit: UInt8 = 0x01
 
     /// `11 14 00 01 <29 bytes>` (SDKDLL `SetExtendInfo`) built from the block
-    /// the keyboard reported, so only what `change` touches differs. The
-    /// fixed template above also rewrote the dial's profile list (bytes
-    /// 15–19), its timers and its screensaver on every mode switch. The
-    /// plugged flags (bytes 4 and 20) go out as `02`: echoed as read (`01`)
-    /// the keyboard ignores the write.
+    /// the keyboard reported, so only what `change` touches differs. Bytes 4
+    /// (`byMMDockPlug`) and 20 (`byNumpadPlug`) are attached-side bitmasks
+    /// (`0x01` right, `0x02` left) and are echoed verbatim as reported:
+    /// forcing byte 4 to `0x02` on a right-side dial broke `byMMDockBrightness`.
     static func settingsWrite(from settings: [UInt8], _ change: (inout [UInt8]) -> Void) -> [UInt8]? {
         guard settings.count >= 33, settings[0] == 0x11, settings[1] == 0x14 else { return nil }
         var p = [UInt8](repeating: 0, count: packetSize)
         p[0] = 0x11; p[1] = 0x14; p[3] = 0x01
         for i in 4..<33 { p[i] = settings[i] }
-        p[4] = settings[4] != 0 ? 0x02 : 0x00
-        p[20] = settings[20] != 0 ? 0x02 : 0x00
         change(&p)
         // SDKDLL SetExtendInfo's checks (FUN at 0x4913): the screensaver and
         // turn-off delays (bytes 11–12, 13–14, LE) at most 1800 s, the
@@ -168,14 +165,14 @@ enum Proto {
     static let dockProfilesRange = 15...19
 
     /// The `11 14` settings write with new display brightness bytes (SDKDLL
-    /// `SetExtendInfo`): the mode switch above, on the dial mode the keyboard
-    /// reports, with bytes 23–32 set. They are five (dial, numpad) pairs, one
-    /// per lighting slot: `00` = follow the lighting brightness, `80 | v` =
-    /// fixed v % (rounded to 0/25/50/75/100 by the firmware). Base Camp
-    /// writes `80 80` when a profile's lighting is Off. The reply itself does
-    /// not work as a template: its bytes 4 and 20 say what is attached
-    /// (`01`), where a write needs `02`, and the keyboard ignores it. A
-    /// settings write, not a picture or sector write; no SaveFlash follows it.
+    /// `SetExtendInfo`): built from the block the keyboard reported, with bytes
+    /// 23–32 set. They are five `(dial, numpad)` pairs, one per hardware profile
+    /// (1–5): `00` = follow the lighting brightness, `80 | v` = fixed `v` %
+    /// (`0`/`25`/`50`/`75`/`100`, quantised to `0x80`/`0x99`/`0xB2`/`0xCB`/`0xE4`).
+    /// Base Camp writes `80 80` when a profile's lighting is Off. Bytes 4 and 20
+    /// (`byMMDockPlug` / `byNumpadPlug` side bitmasks: `0x01` right, `0x02` left)
+    /// must be kept verbatim as reported by the keyboard. A settings write, not
+    /// a picture or sector write; no SaveFlash follows it.
     static func displayBrightness(from settings: [UInt8], bytes: [UInt8]) -> [UInt8]? {
         // Any dial mode: the write keeps byte 10 as read, so the stopwatch,
         // timer or brightness screens (no MainMode case) work too.

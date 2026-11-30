@@ -91,6 +91,9 @@ extension L10n {
 
         // MARK: displays
         "displays.change": "Skift…",
+        "displays.brightness.auto": "Auto",
+        "displays.brightness.failed": "Tastaturet tog ikke imod ændringen af skærmlysstyrken.",
+        "displays.brightness.saved": "Skærmlysstyrke gemt i denne profil.",
         "displays.chooseImage": "Vælg et billede…",
         "displays.dial.subtitle": "Rund 240 × 204-skærm på mediedocken",
         "displays.display": "Visning",

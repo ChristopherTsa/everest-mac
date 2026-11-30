@@ -91,6 +91,9 @@ extension L10n {
 
         // MARK: displays
         "displays.change": "Ändern…",
+        "displays.brightness.auto": "Auto",
+        "displays.brightness.failed": "Die Tastatur hat die Änderung der Displayhelligkeit nicht übernommen.",
+        "displays.brightness.saved": "Displayhelligkeit in diesem Profil gespeichert.",
         "displays.chooseImage": "Bild auswählen…",
         "displays.dial.subtitle": "Rundes 240 × 204-Display am Media-Dock",
         "displays.display": "Anzeige",

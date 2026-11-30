@@ -91,6 +91,9 @@ extension L10n {
 
         // MARK: displays
         "displays.change": "Vaihda…",
+        "displays.brightness.auto": "Auto",
+        "displays.brightness.failed": "Näppäimistö ei ottanut näyttöjen kirkkauden muutosta käyttöön.",
+        "displays.brightness.saved": "Näyttöjen kirkkaus tallennettu tähän profiiliin.",
         "displays.chooseImage": "Valitse kuva…",
         "displays.dial.subtitle": "Pyöreä 240 × 204 -näyttö mediatelakassa",
         "displays.display": "Näyttö",

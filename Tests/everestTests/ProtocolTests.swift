@@ -281,10 +281,17 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(Proto.displayBytes(reply), 0x00)
         let off = try XCTUnwrap(Proto.displayBrightness(from: reply, byte: Proto.displaysOff))
         var expected = reply
-        expected[3] = 0x01; expected[4] = 0x02; expected[20] = 0x02
+        expected[3] = 0x01
         for i in 23...32 { expected[i] = 0x80 }
-        XCTAssertEqual(off, expected, "the reply with the write flag and 02 plugged flags, only the brightness bytes changed")
-        XCTAssertEqual(Array(off[0...5]), [0x11, 0x14, 0x00, 0x01, 0x02, 0xFF])
+        XCTAssertEqual(off, expected, "the reply with the write flag and plugged flags kept verbatim, only the brightness bytes changed")
+        XCTAssertEqual(Array(off[0...5]), [0x11, 0x14, 0x00, 0x01, 0x01, 0xFF])
+        XCTAssertEqual(off[20], 0x01)
+        var asymmetric = reply
+        asymmetric[4] = 0x01
+        asymmetric[20] = 0x02
+        let asymWrite = try XCTUnwrap(Proto.displayBrightness(from: asymmetric, byte: Proto.displaysOff))
+        XCTAssertEqual(asymWrite[4], 0x01, "dock-right flag preserved verbatim")
+        XCTAssertEqual(asymWrite[20], 0x02, "numpad-left flag preserved verbatim")
         XCTAssertEqual(Proto.displayBytes(off), 0x80)
         let back = try XCTUnwrap(Proto.displayBrightness(from: reply, byte: Proto.displaysFollowLighting))
         XCTAssertTrue(back[23...32].allSatisfy { $0 == 0x00 })
@@ -337,7 +344,8 @@ final class ProtocolTests: XCTestCase {
         let p = try XCTUnwrap(Proto.modeWrite(from: reply, mode: .cpu))
         XCTAssertEqual(p[10], 0x90, "CPU, screensaver off")
         XCTAssertEqual(Array(p[11...19]), Array(reply[11...19]), "timers and profile list as read")
-        XCTAssertEqual(Array(p[0...4]), [0x11, 0x14, 0x00, 0x01, 0x02])
+        XCTAssertEqual(Array(p[0...4]), [0x11, 0x14, 0x00, 0x01, 0x01])
+        XCTAssertEqual(p[20], 0x02)
         XCTAssertEqual(DeviceState(raw: p).mainMode, .cpu)
         var turnOff = reply
         turnOff[10] = 0x13

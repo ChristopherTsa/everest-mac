@@ -471,7 +471,9 @@ enum Daemon {
                     }
                     let wantedDisplays = Proto.displayBrightnessBytes(for: cfg)
                     if !NightMode.active && !darkened && wantedDisplays != beforeDisplays {
-                        _ = kb.setDisplayBytes(wantedDisplays)
+                        if !kb.setDisplayBytes(wantedDisplays) {
+                            log("displays: the keyboard did not take the screen brightness change")
+                        }
                     }
                     if cfg.monitorMode != beforeMonitor {
                         if cfg.monitorMode { KeyRate.start(log: log) } else { KeyRate.stop() }

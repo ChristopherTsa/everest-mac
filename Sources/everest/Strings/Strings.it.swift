@@ -91,6 +91,9 @@ extension L10n {
 
         // MARK: displays
         "displays.change": "Cambia…",
+        "displays.brightness.auto": "Auto",
+        "displays.brightness.failed": "La tastiera non ha applicato la modifica della luminosità degli schermi.",
+        "displays.brightness.saved": "Luminosità schermi salvata su questo profilo.",
         "displays.chooseImage": "Scegli un'immagine…",
         "displays.dial.subtitle": "Schermo rotondo 240 × 204 del dock multimediale",
         "displays.display": "Visualizzazione",

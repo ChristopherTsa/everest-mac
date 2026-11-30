@@ -91,6 +91,9 @@ extension L10n {
 
         // MARK: displays
         "displays.change": "변경…",
+        "displays.brightness.auto": "자동",
+        "displays.brightness.failed": "키보드가 화면 밝기 변경을 적용하지 않았습니다.",
+        "displays.brightness.saved": "이 프로필에 화면 밝기가 저장되었습니다.",
         "displays.chooseImage": "이미지 선택…",
         "displays.dial.subtitle": "미디어 독의 240 × 204 원형 화면",
         "displays.display": "표시",

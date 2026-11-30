@@ -91,6 +91,9 @@ extension L10n {
 
         // MARK: displays
         "displays.change": "Changer…",
+        "displays.brightness.auto": "Auto",
+        "displays.brightness.failed": "Le clavier n'a pas pris en compte le changement de luminosité des écrans.",
+        "displays.brightness.saved": "Luminosité des écrans enregistrée sur ce profil.",
         "displays.chooseImage": "Choisir une image…",
         "displays.dial.subtitle": "Écran rond 240 × 204 du dock média",
         "displays.display": "Affichage",

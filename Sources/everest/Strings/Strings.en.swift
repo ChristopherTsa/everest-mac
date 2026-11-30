@@ -91,6 +91,9 @@ extension L10n {
 
         // MARK: displays
         "displays.change": "Change…",
+        "displays.brightness.auto": "Auto",
+        "displays.brightness.failed": "The keyboard did not take the display brightness change.",
+        "displays.brightness.saved": "Display brightness saved on this profile.",
         "displays.chooseImage": "Choose an image…",
         "displays.dial.subtitle": "Round 240 × 204 screen on the media dock",
         "displays.display": "Display",

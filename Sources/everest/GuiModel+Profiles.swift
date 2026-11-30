@@ -118,17 +118,49 @@ extension EverestModel {
         updateProfile(config.selectedProfile) { $0.dKeysOff = off }
     }
 
+    /// Dial screen fixed brightness on the active profile (`nil` = follow lighting).
+    func setDialBrightness(_ percent: Int?) {
+        let id = config.selectedProfile
+        updateProfile(id) { $0.dialBrightness = percent }
+        applyProfileDisplays(id: id, okMessage: tr("displays.brightness.saved"), failMessage: tr("displays.brightness.failed"))
+    }
+
+    /// D1–D4 screens fixed brightness on the active profile (`nil` = follow lighting).
+    func setDScreensBrightness(_ percent: Int?) {
+        let id = config.selectedProfile
+        updateProfile(id) {
+            $0.dScreensBrightness = percent
+            $0.dScreensOff = (percent == 0) ? true : nil
+        }
+        applyProfileDisplays(id: id, okMessage: tr("displays.brightness.saved"), failMessage: tr("displays.brightness.failed"))
+    }
+
     /// D1–D4 screens dark on the active profile: its numpad display byte in
     /// the keyboard's settings, fixed 0 % (`0x80`) or following the lighting
-    /// (`0x00`); the dial's byte is kept as the keyboard reports it.
+    /// (`0x00`); the dial's byte stays as the profile specifies it.
     func setDScreensOff(_ off: Bool) {
         let id = config.selectedProfile
-        updateProfile(id) { $0.dScreensOff = off }
+        updateProfile(id) {
+            $0.dScreensBrightness = off ? 0 : nil
+            $0.dScreensOff = off ? true : nil
+        }
+        applyProfileDisplays(id: id, okMessage: tr(off ? "status.dScreensOff" : "status.dScreensOn"), failMessage: tr("status.dScreensFailed"))
+    }
+
+    private func applyProfileDisplays(id: Int, okMessage: String, failMessage: String) {
+        guard let i = config.profileIndex(id) else { return }
+        let profile = config.profiles[i]
+        // At night or while the daemon owns the vendor channel, let the daemon
+        // apply the reloaded config instead of sending competing `11 14` writes.
+        if NightMode.active || daemonActive {
+            report(okMessage)
+            return
+        }
+        let dial = profile.dialDisplayByte
+        let numpad = profile.numpadDisplayByte
         runDevice(tr("status.applying")) { kb in
-            let base = 23 + (id - 1) * 2
-            let dial = kb.state().flatMap { $0.raw.count > base ? $0.raw[base] : nil } ?? 0x00
-            let read = kb.setProfileDisplays(profile: id, dial: dial, numpad: off ? Proto.displaysOff : Proto.displaysFollowLighting)
-            return read == nil ? tr("status.dScreensFailed") : tr(off ? "status.dScreensOff" : "status.dScreensOn")
+            let read = kb.setProfileDisplays(profile: id, dial: dial, numpad: numpad)
+            return read == nil ? failMessage : okMessage
         }
     }
 

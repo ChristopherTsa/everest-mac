@@ -17,6 +17,26 @@ struct DisplaysPage: View {
         (.hd, tr("mode.disk"), "internaldrive.fill"), (.network, tr("mode.network"), "network"),
     ] }
 
+    static var brightnessItems: [Segmented<Int?>.Item] { [
+        .init(value: nil, title: tr("displays.brightness.auto")),
+        .init(value: 0, title: tr("fx.off")),
+        .init(value: 25, title: "25 %"),
+        .init(value: 50, title: "50 %"),
+        .init(value: 75, title: "75 %"),
+        .init(value: 100, title: "100 %"),
+    ] }
+
+    private static func quantizedPercent(_ percent: Int?) -> Int? {
+        switch Proto.displayBrightnessByte(percent: percent) {
+        case Proto.displaysFollowLighting: return nil
+        case Proto.displaysOff: return 0
+        case 0x99: return 25
+        case 0xB2: return 50
+        case 0xCB: return 75
+        default: return 100
+        }
+    }
+
     static func modeTitle(_ raw: String) -> String {
         modes.first { $0.0.rawValue == raw }?.1 ?? raw.capitalized
     }
@@ -109,6 +129,29 @@ struct DisplaysPage: View {
                 }
                 Caption(tr("displays.imagesResized"), icon: "crop")
             }
+
+            Card(tr("displays.brightness.title"),
+                 subtitle: tr("displays.brightness.subtitle", model.activeProfile?.title ?? ""),
+                 icon: "sun.max.fill", tint: tint) {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        FieldLabel(tr("device.dial"))
+                        Spacer()
+                        Segmented(items: Self.brightnessItems,
+                                  selection: Binding(get: { Self.quantizedPercent(model.activeProfile?.dialBrightness) },
+                                                     set: { model.setDialBrightness($0) }),
+                                  tint: tint)
+                    }
+                    HStack {
+                        FieldLabel(tr("displays.keys.title"))
+                        Spacer()
+                        Segmented(items: Self.brightnessItems,
+                                  selection: Binding(get: { Self.quantizedPercent(model.activeProfile?.effectiveDScreensBrightness) },
+                                                     set: { model.setDScreensBrightness($0) }),
+                                  tint: tint)
+                    }
+                }
+            }
         }
         .fileImporter(isPresented: $pickingDial, allowedContentTypes: [.image]) { result in
             if case .success(let url) = result { model.uploadDialImage(url: url) }
@@ -185,7 +228,7 @@ struct ButtonsPage: View {
                         Text(tr("buttons.keysOff")).font(.ui(12.5)).foregroundStyle(Theme.text)
                     }
                     .toggleStyle(.switch)
-                    Toggle(isOn: Binding(get: { model.activeProfile?.dScreensOff == true },
+                    Toggle(isOn: Binding(get: { model.activeProfile?.areDScreensOff == true },
                                          set: { model.setDScreensOff($0) })) {
                         Text(tr("buttons.screensOff")).font(.ui(12.5)).foregroundStyle(Theme.text)
                     }

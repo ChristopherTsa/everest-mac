@@ -91,6 +91,9 @@ extension L10n {
 
         // MARK: displays
         "displays.change": "שינוי…",
+        "displays.brightness.auto": "אוטומטי",
+        "displays.brightness.failed": "המקלדת לא קיבלה את שינוי בהירות המסכים.",
+        "displays.brightness.saved": "בהירות המסכים נשמרה בפרופיל זה.",
         "displays.chooseImage": "בחירת תמונה…",
         "displays.dial.subtitle": "מסך עגול 240 × 204 בתחנת המדיה",
         "displays.display": "תצוגה",

@@ -226,6 +226,34 @@ final class LogicTests: XCTestCase {
         XCTAssertTrue(back.keepRunning, "defaults survive")
     }
 
+    func testProfileDisplayBrightnessConfigRoundTrip() throws {
+        var cfg = Config()
+        var p2 = ProfileConfig(id: 2, name: "Idle")
+        p2.dialBrightness = 100
+        p2.dScreensBrightness = 0
+        p2.dScreensOff = true
+        cfg.profiles.append(p2)
+        cfg.save()
+        let back = Config.load()
+        XCTAssertEqual(back.profiles[1].dialBrightness, 100)
+        XCTAssertEqual(back.profiles[1].dScreensBrightness, 0)
+        XCTAssertTrue(back.profiles[1].areDScreensOff)
+        XCTAssertEqual(back.profiles[1].dialDisplayByte, 0xE4)
+        XCTAssertEqual(back.profiles[1].numpadDisplayByte, 0x80)
+
+        // Legacy profile without `dialBrightness` / `dScreensBrightness` and only `dScreensOff: true`.
+        var legacySrc = ProfileConfig(id: 3, name: "Legacy")
+        legacySrc.dScreensOff = true
+        let legacyData = try JSONEncoder().encode(legacySrc)
+        XCTAssertFalse(String(decoding: legacyData, as: UTF8.self).contains("dialBrightness"))
+        XCTAssertFalse(String(decoding: legacyData, as: UTF8.self).contains("dScreensBrightness"))
+        let legacy = try JSONDecoder().decode(ProfileConfig.self, from: legacyData)
+        XCTAssertEqual(legacy.effectiveDScreensBrightness, 0)
+        XCTAssertTrue(legacy.areDScreensOff)
+        XCTAssertEqual(legacy.numpadDisplayByte, 0x80)
+        XCTAssertEqual(legacy.dialDisplayByte, 0x00)
+    }
+
     func testDockPreferenceDefaultsAndCanBeDisabled() throws {
         let legacy = try JSONDecoder().decode(Config.self, from: Data("{}".utf8))
         XCTAssertFalse(legacy.hideDockIcon, "old configurations keep the Dock icon")

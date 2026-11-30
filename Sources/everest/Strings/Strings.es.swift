@@ -91,6 +91,9 @@ extension L10n {
 
         // MARK: displays
         "displays.change": "Cambiar…",
+        "displays.brightness.auto": "Auto",
+        "displays.brightness.failed": "El teclado no aplicó el cambio de brillo de las pantallas.",
+        "displays.brightness.saved": "Brillo de pantallas guardado en este perfil.",
         "displays.chooseImage": "Elegir una imagen…",
         "displays.dial.subtitle": "Pantalla redonda de 240 × 204 del dock multimedia",
         "displays.display": "Visualización",
