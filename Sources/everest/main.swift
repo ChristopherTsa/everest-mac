@@ -67,7 +67,13 @@ func usage() {
 
     Numpad buttons (D1-D4)
       icon <n> <file> [--frame N]   upload an image to numpad button n (72x72)
-      clear-buttons                 clear Base Camp leftovers from button flash
+      icon <n> <file> --profile P   the same, to profile P's picture of the key
+      clear-buttons                 write a no-op action on D1-D4 (key ids 0xAA-0xAD)
+
+    Profiles
+      dock-profiles [b1..b5]        show or write the dial's profile list (hex: 0n listed, 1n hidden)
+      setup-profile <2-5> [image]   set a profile up like Base Camp (ERASES that profile), optional
+                                    picture on D1-D4
 
     Lighting
       rgb <effect> [--speed 0-100] [--brightness 0-100] [--colors RRGGBB,...] [--direction right|down|left|up|cw|ccw]
@@ -180,6 +186,46 @@ enum Command {
         print("Main display mode: \(mode.rawValue)")
     }
 
+    /// `dock-profiles` prints the dial's Profile-menu bytes (15–19);
+    /// `dock-profiles 01 02 13 14 15` writes them (hex).
+    static func dockProfiles(_ args: [String]) {
+        let kb = openKeyboard()
+        defer { kb.close() }
+        func hex(_ b: [UInt8]) -> String { b.map { String(format: "%02x", $0) }.joined(separator: " ") }
+        guard let before = kb.state()?.dockProfiles, before.count == 5 else { fail("the keyboard did not report its settings (11 14)") }
+        print("now:     \(hex(before))")
+        guard !args.isEmpty else { return }
+        let wanted = args.compactMap { UInt8($0, radix: 16) }
+        guard wanted.count == 5, args.count == 5 else { fail("usage: everest dock-profiles [5 hex bytes, e.g. 01 02 13 14 15]") }
+        let after = kb.setDockProfiles(wanted)
+        print("written: \(hex(wanted))")
+        print("read:    \(after.map(hex) ?? "no answer")")
+    }
+
+    /// `setup-profile <2-5> [image]`: set the profile up again on the
+    /// keyboard (ResetFlash of that profile, every effect), then upload
+    /// `image` to its four display keys straight away. Erases that profile.
+    static func setupProfile(_ args: [String]) {
+        guard let n = args.first.flatMap(Int.init), (2...5).contains(n) else { fail("usage: everest setup-profile <2-5> [image]") }
+        let cfg = Config.load()
+        let profile = cfg.profileIndex(n).map { cfg.profiles[$0] } ?? ProfileConfig(id: n, name: "Profile \(n)")
+        let kb = openKeyboard()
+        defer { kb.close() }
+        let stayed = ProfileSwitch.setUp(profile, keyboard: kb)
+        print("set up: profile \(n), keyboard \(stayed ? "stayed on it" : "did not stay on it") (now \(kb.currentProfile()))")
+        guard args.count > 1 else { return }
+        do {
+            let bytes = try ImageTools.rgb565(path: args[1], width: Keyboard.iconW, height: Keyboard.iconH)
+            for key in 0..<4 {
+                try kb.uploadIcon(button: key, image: bytes, slot: n)
+                print("D\(key + 1) uploaded")
+            }
+        } catch {
+            fail("Error: \(error)")
+        }
+        print("now on profile \(kb.currentProfile())")
+    }
+
     static func image(_ args: [String]) {
         guard let path = args.first else { fail("usage: everest image <file> [--frame N]") }
         var frame = 0
@@ -201,16 +247,20 @@ enum Command {
         let path = args[1]
         var frame = 0
         if let i = args.firstIndex(of: "--frame"), i + 1 < args.count { frame = Int(args[i + 1]) ?? 0 }
+        var profile = 1
+        if let i = args.firstIndex(of: "--profile"), i + 1 < args.count { profile = Int(args[i + 1]) ?? 1 }
         do {
             let bytes = try ImageTools.rgb565(path: path, width: Keyboard.iconW, height: Keyboard.iconH, frame: frame)
             let kb = openKeyboard()
             defer { kb.close() }
-            try kb.uploadIcon(button: button, image: bytes, progress: progressBar())
-            print("Uploaded \(path) to button D\(button + 1)")
+            try kb.uploadIcon(button: button, image: bytes, slot: profile, progress: progressBar())
+            print("Uploaded \(path) to button D\(button + 1), profile \(profile)")
         } catch {
             fail("Error: \(error)")
         }
     }
+
+
 
     static func clearButtons() {
         let kb = openKeyboard()
@@ -333,7 +383,8 @@ enum Command {
         var bitmap: UInt8 = 0
         for (i, flag) in ["--d1", "--d2", "--d3", "--d4"].enumerated() where args.contains(flag) { bitmap |= 1 << UInt8(i) }
         if bitmap == 0 { bitmap = 0x0F }
-        let slot = Int(kb.currentProfile())
+        guard let known = kb.knownProfile() else { fail("the keyboard did not report its profile; nothing reset") }
+        let slot = Int(known)
         try? kb.transport.write(Proto.resetNumpadPics(bitmap, slot: slot))
         _ = kb.transport.read(timeout: 0.5)
         kb.neutraliseKeyActions()   // the reset brings back the factory key actions
@@ -436,10 +487,13 @@ enum Command {
     }
 
     static func recover() {
-        let kb = openKeyboard()
+        // A wedged keyboard may not report its firmware: open it anyway. The
+        // recovery only resets the USB session, it erases nothing.
+        let kb: Keyboard
+        do { kb = try Keyboard(allowUnsupported: true) } catch { fail("Error: \(error)") }
         defer { kb.close() }
         kb.recover()
-        print("Recovery sequence sent (device reset + picture resets)")
+        print("Recovery sequence sent (device reset; nothing erased)")
     }
 
     static func remapKey(_ args: [String]) {
@@ -484,16 +538,38 @@ let rest = Array(rawArgs.dropFirst())
 switch command {
 case "info": Command.info()
 case "displays":
-    // Dev aid: the dial and D1–D4 screens dark or back to the lighting, as
-    // night mode does, and the bytes the keyboard reports afterwards.
+    // Dev aid: read or write `exBrightness` bytes 23–32:
+    //   everest displays
+    //   everest displays off|on
+    //   everest displays profile <1-5> <dialHex> <numpadHex>
     let kb: Keyboard
     do { kb = try Keyboard() } catch { fail("Error: \(error)") }
-    print(kb.setDisplays(off: rest.first == "off") ? "sent" : "not sent")
-    Thread.sleep(forTimeInterval: 3)
-    print("bytes 23-32:", kb.state().map { $0.raw[23...32].map { String(format: "%02x", $0) }.joined(separator: " ") } ?? "?")
+    func hex(_ b: ArraySlice<UInt8>) -> String { b.map { String(format: "%02x", $0) }.joined(separator: " ") }
+    if rest.isEmpty {
+        print("profile:", kb.currentProfile(), "bytes 23-32:", kb.state().flatMap { $0.raw.count >= 33 ? hex($0.raw[23...32]) : nil } ?? "?")
+    } else if rest.first == "profile" {
+        guard rest.count >= 4,
+              let p = Int(rest[1]), (1...5).contains(p),
+              let dial = UInt8(rest[2], radix: 16),
+              let numpad = UInt8(rest[3], radix: 16) else {
+            kb.close()
+            fail("usage: everest displays profile <1-5> <dialHex> <numpadHex>")
+        }
+        let before = kb.state().flatMap { $0.raw.count >= 33 ? hex($0.raw[23...32]) : nil } ?? "?"
+        let after = kb.setProfileDisplays(profile: p, dial: dial, numpad: numpad)
+        print("before:  \(before)")
+        print("written: profile \(p) -> dial=\(String(format: "%02x", dial)) numpad=\(String(format: "%02x", numpad))")
+        print("after:   \(after.map { hex($0[...]) } ?? "no answer")")
+    } else {
+        print(kb.setDisplays(off: rest.first == "off") ? "sent" : "not sent")
+        Thread.sleep(forTimeInterval: 3)
+        print("bytes 23-32:", kb.state().flatMap { $0.raw.count >= 33 ? hex($0.raw[23...32]) : nil } ?? "?")
+    }
     kb.close()
 case "clock": Command.clock(rest)
 case "mode": Command.mode(rest)
+case "dock-profiles": Command.dockProfiles(rest)
+case "setup-profile": Command.setupProfile(rest)
 case "image": Command.image(rest)
 case "icon": Command.icon(rest)
 case "clear-buttons": Command.clearButtons()
