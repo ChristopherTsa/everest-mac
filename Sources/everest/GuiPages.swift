@@ -15,6 +15,8 @@ struct DisplaysPage: View {
         (.volume, tr("mode.volume"), "speaker.wave.2.fill"), (.cpu, "CPU", "cpu"),
         (.gpu, "GPU", "square.stack.3d.up.fill"), (.ram, "RAM", "memorychip.fill"),
         (.hd, tr("mode.disk"), "internaldrive.fill"), (.network, tr("mode.network"), "network"),
+        (.apm, "APM", "speedometer"), (.stopwatch, tr("mode.stopwatch"), "stopwatch"),
+        (.timer, tr("mode.timer"), "timer"), (.brightness, tr("mode.brightness"), "sun.max.fill"),
     ] }
 
     static var brightnessItems: [Segmented<Int?>.Item] { [
@@ -37,6 +39,12 @@ struct DisplaysPage: View {
         }
     }
 
+    static func formatSeconds(_ s: Int) -> String {
+        if s < 60 { return "\(s) s" }
+        if s % 60 == 0 { return "\(s / 60) min" }
+        return "\(s / 60) min \(s % 60) s"
+    }
+
     static func modeTitle(_ raw: String) -> String {
         modes.first { $0.0.rawValue == raw }?.1 ?? raw.capitalized
     }
@@ -55,6 +63,41 @@ struct DisplaysPage: View {
                         }
                         Text(Self.modeTitle(model.config.mainDisplayMode))
                             .font(.ui(13, .semibold)).foregroundStyle(Theme.textSecondary)
+                        // Under the dial it previews, in a space of its own
+                        // height whatever the screen: choosing the clock or
+                        // the picture neither pushes the page down nor
+                        // changes the card's height (a VStack: a Group with
+                        // nothing in it would take no room at all).
+                        VStack(spacing: 0) {
+                            if model.config.mainDisplayMode == "clock" {
+                                VStack(spacing: 8) {
+                                    Segmented(items: [.init(value: "analog", title: tr("clock.analog"), icon: "clock"),
+                                                      .init(value: "digital", title: tr("clock.digital"), icon: "textformat.123")],
+                                              selection: Binding(get: { model.config.clockStyle },
+                                                                 set: { model.setClock(style: $0) }), tint: tint)
+                                    Segmented(items: [.init(value: "24h", title: "24 h"), .init(value: "12h", title: "12 h")],
+                                              selection: Binding(get: { model.config.clockFormat },
+                                                                 set: { model.setClock(format: $0) }), tint: tint)
+                                        // An analog face has no 12 h / 24 h.
+                                        .disabled(model.config.clockStyle == "analog")
+                                        .opacity(model.config.clockStyle == "analog" ? 0.4 : 1)
+                                }
+                            } else if model.config.mainDisplayMode == "image" {
+                                VStack(spacing: 8) {
+                                    HStack(spacing: 8) {
+                                        Button { pickingDial = true } label: { Label(tr("displays.chooseImage"), systemImage: "photo") }
+                                            .buttonStyle(.primary(tint))
+                                            .disabled(model.keysBusy)
+                                        IconButton(icon: "arrow.uturn.backward", help: tr("displays.factoryLogo")) {
+                                            model.restoreFactoryDialLogo()
+                                        }
+                                        .disabled(model.keysBusy)
+                                    }
+                                    Caption(tr("displays.imageCropped"), icon: "crop")
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 72, maxHeight: 72, alignment: .top)
                     }
                     .frame(width: 240)
 
@@ -72,37 +115,22 @@ struct DisplaysPage: View {
                             Caption(tr("displays.metricsNote"))
                         }
 
-                        if model.config.mainDisplayMode == "clock" {
-                            VStack(alignment: .leading, spacing: 10) {
-                                FieldLabel(tr("mode.clock"))
-                                HStack(spacing: 10) {
-                                    Segmented(items: [.init(value: "analog", title: tr("clock.analog"), icon: "clock"),
-                                                      .init(value: "digital", title: tr("clock.digital"), icon: "textformat.123")],
-                                              selection: Binding(get: { model.config.clockStyle },
-                                                                 set: { model.setClock(style: $0) }), tint: tint)
-                                    Segmented(items: [.init(value: "24h", title: "24 h"), .init(value: "12h", title: "12 h")],
-                                              selection: Binding(get: { model.config.clockFormat },
-                                                                 set: { model.setClock(format: $0) }), tint: tint)
-                                    Spacer()
-                                }
-                            }
-                        }
 
-                        if model.config.mainDisplayMode == "image" {
-                            VStack(alignment: .leading, spacing: 10) {
-                                FieldLabel(tr("mode.image"))
-                                HStack(spacing: 10) {
-                                    Button { pickingDial = true } label: { Label(tr("displays.chooseImage"), systemImage: "photo") }
-                                        .buttonStyle(.primary(tint))
-                                        .disabled(model.keysBusy)
-                                    Button { model.restoreFactoryDialLogo() } label: { Label(tr("displays.factoryLogo"), systemImage: "arrow.uturn.backward") }
-                                        .buttonStyle(.secondary)
-                                        .disabled(model.keysBusy)
-                                }
-                                Caption(tr("displays.imageCropped"), icon: "crop")
-                            }
-                        }
                     }
+                }
+
+                Divider().overlay(Theme.stroke)
+                brightnessRow(
+                    selection: Binding(get: { Self.quantizedPercent(model.activeProfile?.dialBrightness) },
+                                       set: { model.setDialBrightness($0) }),
+                    tint: tint
+                )
+
+                Divider().overlay(Theme.stroke)
+                if let ds = model.dialSettings {
+                    dialSettingsSection(ds)
+                } else {
+                    Caption(tr("displays.dial.connectToEdit"), icon: "info.circle")
                 }
             }
 
@@ -128,35 +156,156 @@ struct DisplaysPage: View {
                     }
                 }
                 Caption(tr("displays.imagesResized"), icon: "crop")
-            }
 
-            Card(tr("displays.brightness.title"),
-                 subtitle: tr("displays.brightness.subtitle", model.activeProfile?.title ?? ""),
-                 icon: "sun.max.fill", tint: tint) {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        FieldLabel(tr("device.dial"))
-                        Spacer()
-                        Segmented(items: Self.brightnessItems,
-                                  selection: Binding(get: { Self.quantizedPercent(model.activeProfile?.dialBrightness) },
-                                                     set: { model.setDialBrightness($0) }),
-                                  tint: tint)
-                    }
-                    HStack {
-                        FieldLabel(tr("displays.keys.title"))
-                        Spacer()
-                        Segmented(items: Self.brightnessItems,
-                                  selection: Binding(get: { Self.quantizedPercent(model.activeProfile?.effectiveDScreensBrightness) },
-                                                     set: { model.setDScreensBrightness($0) }),
-                                  tint: tint)
-                    }
-                }
+                Divider().overlay(Theme.stroke)
+                brightnessRow(
+                    selection: Binding(get: { Self.quantizedPercent(model.activeProfile?.effectiveDScreensBrightness) },
+                                       set: { model.setDScreensBrightness($0) }),
+                    tint: Section.buttons.tint
+                )
             }
         }
         .fileImporter(isPresented: $pickingDial, allowedContentTypes: [.image]) { result in
             if case .success(let url) = result { model.uploadDialImage(url: url) }
         }
         .sheet(item: $appearance) { t in KeyAppearanceSheet(model: model, target: t.target, tab: t.tab) }
+    }
+
+    private func brightnessRow(selection: Binding<Int?>, tint: Color) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                FieldLabel(tr("lighting.brightness"))
+                Text(tr("displays.brightness.profileNote", model.activeProfile?.title ?? ""))
+                    .font(.ui(11)).foregroundStyle(Theme.textTertiary)
+            }
+            Spacer()
+            Segmented(items: Self.brightnessItems, selection: selection, tint: tint)
+        }
+    }
+
+    @ViewBuilder
+    private func dialSettingsSection(_ ds: DialSettings) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 10) {
+                FieldLabel(tr("displays.dial.menus"))
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+                    ForEach(DialMenu.allCases) { m in
+                        let on = ds.isEnabled(m)
+                        Button {
+                            model.updateDialSettings { $0.menuMask ^= m.bit }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: m.icon).font(.ui(11, .semibold))
+                                    .foregroundStyle(on ? tint : Theme.textTertiary)
+                                Text(m.title).font(.ui(11.5, .semibold)).lineLimit(1)
+                                    .foregroundStyle(on ? Theme.text : Theme.textSecondary)
+                                Spacer(minLength: 0)
+                                Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                                    .font(.ui(11)).foregroundStyle(on ? tint : Theme.textTertiary.opacity(0.6))
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 32)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(on ? tint.opacity(0.12) : Theme.surfaceRaised))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(on ? tint.opacity(0.55) : Theme.stroke, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            HStack(alignment: .top, spacing: 24) {
+                VStack(alignment: .leading, spacing: 8) {
+                    FieldLabel(tr("displays.dial.menuColor"))
+                    HStack(spacing: 10) {
+                        ColorDot(color: ds.menuColor, size: 30) { model.editColor(.dialMenuColor) }
+                        Text("#\(ds.menuColor.hex.uppercased())")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(Theme.textSecondary)
+                        IconButton(icon: "arrow.uturn.backward", help: tr("displays.dial.resetColor")) {
+                            model.resetDialMenuColor()
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    FieldLabel(tr("displays.dial.doubleClick"), value: "\(ds.doubleClickSpeed)")
+                    GlowSlider(
+                        value: Binding(get: { Double(max(10, min(200, ds.doubleClickSpeed))) },
+                                       set: { v in model.updateDialSettings(debounce: 0.3) { $0.doubleClickSpeed = Int(v) } }),
+                        range: 10...200,
+                        step: 5,
+                        tint: tint,
+                        ticks: [tr("lighting.fast"), "", tr("lighting.slow")]
+                    )
+                }
+                .frame(maxWidth: .infinity)
+            }
+
+            HStack(alignment: .top, spacing: 24) {
+                dialTimerColumn(
+                    title: tr("displays.dial.screensaver"),
+                    enabled: Binding(get: { ds.screensaverEnabled },
+                                     set: { v in model.updateDialSettings { $0.screensaverEnabled = v } }),
+                    secondsValue: ds.screensaverSeconds,
+                    secondsBinding: Binding(get: { Double(max(5, min(1800, ds.screensaverSeconds))) },
+                                            set: { v in model.updateDialSettings(debounce: 0.35) { $0.screensaverSeconds = Int(v) } })
+                )
+                dialTimerColumn(
+                    title: tr("displays.dial.turnOff"),
+                    enabled: Binding(get: { ds.turnOffEnabled },
+                                     set: { v in model.updateDialSettings { $0.turnOffEnabled = v } }),
+                    secondsValue: ds.turnOffSeconds,
+                    secondsBinding: Binding(get: { Double(max(5, min(1800, ds.turnOffSeconds))) },
+                                            set: { v in model.updateDialSettings(debounce: 0.35) { $0.turnOffSeconds = Int(v) } })
+                )
+            }
+        }
+    }
+
+    private func dialTimerColumn(title: String, enabled: Binding<Bool>, secondsValue: Int, secondsBinding: Binding<Double>) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(isOn: enabled) {
+                Text(title).font(.ui(12.5, .semibold)).foregroundStyle(Theme.text)
+            }
+            .toggleStyle(.switch)
+            .tint(tint)
+            VStack(alignment: .leading, spacing: 6) {
+                FieldLabel(tr("displays.dial.delay"), value: Self.formatSeconds(secondsValue))
+                GlowSlider(value: secondsBinding, range: 5...1800, step: 5, tint: tint)
+            }
+            .opacity(enabled.wrappedValue ? 1 : 0.45)
+            .disabled(!enabled.wrappedValue)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private extension DialMenu {
+    var title: String {
+        switch self {
+        case .clock: return tr("displays.dial.menu.clock")
+        case .profile: return tr("displays.dial.menu.profile")
+        case .lighting: return tr("displays.dial.menu.lighting")
+        case .volume: return tr("displays.dial.menu.volume")
+        case .brightness: return tr("displays.dial.menu.brightness")
+        case .pcInfo: return tr("displays.dial.menu.pcInfo")
+        case .apm: return tr("displays.dial.menu.apm")
+        case .custom: return tr("displays.dial.menu.custom")
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .clock: return "clock.fill"
+        case .profile: return "square.stack.3d.up.fill"
+        case .lighting: return "light.max"
+        case .volume: return "speaker.wave.2.fill"
+        case .brightness: return "sun.max.fill"
+        case .pcInfo: return "gauge.medium"
+        case .apm: return "speedometer"
+        case .custom: return "keyboard"
+        }
     }
 }
 
@@ -214,27 +363,31 @@ struct ButtonsPage: View {
                 DaemonStoppedBanner(model: model, note: tr("buttons.daemonStoppedNote"))
             }
 
+            HStack(spacing: 14) {
+                IconBadge(icon: "rectangle.split.2x2", tint: tint, size: 28)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(tr("buttons.profileKeys")).font(.ui(13, .semibold)).foregroundStyle(Theme.text)
+                    Text(tr("buttons.profileKeysNote", model.activeProfile?.title ?? ""))
+                        .font(.ui(11)).foregroundStyle(Theme.textSecondary)
+                }
+                Spacer()
+                Toggle(isOn: Binding(get: { model.activeProfile?.dKeysOff == true },
+                                     set: { model.setDKeysOff($0) })) {
+                    Text(tr("buttons.keysOff")).font(.ui(12.5)).foregroundStyle(Theme.text)
+                }
+                .toggleStyle(.switch)
+                .tint(tint)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(SurfaceBackground(radius: 14))
+
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 18), GridItem(.flexible(), spacing: 18)], spacing: 18) {
                 ForEach(0..<4, id: \.self) { i in
                     ButtonEditorCard(model: model, target: .dkey(i), appearance: $appearance)
                 }
             }
-
-            Card(tr("buttons.profileKeys"), subtitle: tr("buttons.profileKeysNote", model.activeProfile?.title ?? ""),
-                 icon: "rectangle.split.2x2", tint: tint) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Toggle(isOn: Binding(get: { model.activeProfile?.dKeysOff == true },
-                                         set: { model.setDKeysOff($0) })) {
-                        Text(tr("buttons.keysOff")).font(.ui(12.5)).foregroundStyle(Theme.text)
-                    }
-                    .toggleStyle(.switch)
-                    Toggle(isOn: Binding(get: { model.activeProfile?.areDScreensOff == true },
-                                         set: { model.setDScreensOff($0) })) {
-                        Text(tr("buttons.screensOff")).font(.ui(12.5)).foregroundStyle(Theme.text)
-                    }
-                    .toggleStyle(.switch)
-                }
-            }
+            .opacity(model.activeProfile?.dKeysOff == true ? 0.55 : 1)
 
             Card(tr("buttons.flashMemory"), subtitle: tr("buttons.flashMemoryNote"),
                  icon: "memorychip", tint: tint) {
@@ -538,6 +691,65 @@ struct KeyboardLayoutPage: View {
                 }
             }
 
+            Card(tr("keyboard.hardware.title"), subtitle: tr("keyboard.hardware.subtitle"),
+                 icon: "slider.horizontal.3", tint: tint) {
+                if !model.connected || (model.indicatorLedsOn == nil && model.gameModeOptions == nil) {
+                    Caption(tr("displays.dial.connectToEdit"), icon: "info.circle")
+                } else {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(alignment: .center, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(tr("keyboard.syncAcrossProfiles"))
+                                    .font(.ui(12.5, .semibold)).foregroundStyle(Theme.text)
+                                Text(tr("keyboard.syncAcrossProfilesNote"))
+                                    .font(.ui(11)).foregroundStyle(Theme.textSecondary)
+                            }
+                            Spacer()
+                            Toggle("", isOn: $model.syncBoardAcrossProfiles)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .tint(tint)
+                        }
+
+                        Divider().overlay(Theme.stroke)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Toggle(isOn: Binding(get: { model.indicatorLedsOn == true },
+                                                 set: { model.setIndicatorLeds($0) })) {
+                                Text(tr("keyboard.indicatorLeds"))
+                                    .font(.ui(12.5, .semibold)).foregroundStyle(Theme.text)
+                            }
+                            .toggleStyle(.switch)
+                            .tint(tint)
+                            Caption(tr("keyboard.indicatorLedsNote"), icon: "lightbulb")
+                        }
+
+                        Divider().overlay(Theme.stroke)
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                FieldLabel(tr("keyboard.gameMode.title"))
+                                Spacer()
+                                Toggle(isOn: Binding(get: { model.gameModeActive == true },
+                                                     set: { model.setGameModeActive($0) })) {
+                                    Text(tr("keyboard.gameMode.active"))
+                                        .font(.ui(12)).foregroundStyle(Theme.text)
+                                }
+                                .toggleStyle(.switch)
+                                .tint(tint)
+                            }
+                            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 8) {
+                                gameModeOptionToggle(tr("keyboard.gameMode.shiftTab"), .shiftTab)
+                                gameModeOptionToggle(tr("keyboard.gameMode.altF4"), .altF4)
+                                gameModeOptionToggle(tr("keyboard.gameMode.winKey"), .winKey)
+                                gameModeOptionToggle(tr("keyboard.gameMode.altTab"), .altTab)
+                            }
+                            Caption(tr("keyboard.hudLegend"), icon: "info.circle")
+                        }
+                    }
+                }
+            }
+
             if kbLayout.family == .iso {
                 Card(tr("keyboard.isoMuteTitle"), subtitle: tr("keyboard.isoMuteNote"),
                      icon: "wrench.and.screwdriver.fill", tint: Theme.orange) {
@@ -568,6 +780,17 @@ struct KeyboardLayoutPage: View {
             Text(title).font(.ui(12.5, .semibold)).foregroundStyle(Theme.text)
             Text(sub).font(.ui(11)).foregroundStyle(Theme.textTertiary)
         }
+    }
+
+    private func gameModeOptionToggle(_ label: String, _ option: GameModeOptions) -> some View {
+        let on = model.gameModeOptions?.contains(option) == true
+        return Toggle(isOn: Binding(get: { on },
+                                    set: { model.setGameModeOption(option, enabled: $0) })) {
+            Text(label).font(.ui(12)).foregroundStyle(Theme.text)
+        }
+        .toggleStyle(.switch)
+        .tint(tint)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func refresh() {

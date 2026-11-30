@@ -240,8 +240,10 @@ final class ProtocolTests: XCTestCase {
         let sw = Proto.modeSwitch(deviceBytes: [0xF3, 0xCC, 0x23], mode: .cpu)
         XCTAssertEqual(Array(sw[0...5]), [0x11, 0x14, 0, 1, 2, 0xFF])
         XCTAssertEqual(Array(sw[7...10]), [0xF3, 0xCC, 0x23, 0x90], "CPU, screensaver bit off")
+        // Base Camp's screensaver types: image, clock, stopwatch, timer, volume,
+        // brightness, CPU, GPU, disk, network, RAM, APM.
         XCTAssertEqual(Proto.MainMode.allCases.map(\.menuByte),
-                       [0x01, 0x11, 0x71, 0x91, 0xA1, 0xB1, 0xC1, 0xD1, 0xE1])
+                       [0x01, 0x11, 0x31, 0x41, 0x71, 0x81, 0x91, 0xA1, 0xB1, 0xC1, 0xD1, 0xE1])
     }
 
     func testActionWrites() {
@@ -296,7 +298,8 @@ final class ProtocolTests: XCTestCase {
         let back = try XCTUnwrap(Proto.displayBrightness(from: reply, byte: Proto.displaysFollowLighting))
         XCTAssertTrue(back[23...32].allSatisfy { $0 == 0x00 })
         reply[10] = 0x31
-        XCTAssertNil(DeviceState(raw: reply).mainMode, "stopwatch: no MainMode case")
+        XCTAssertEqual(DeviceState(raw: reply).mainMode, .stopwatch)
+        XCTAssertEqual(Proto.modeWrite(from: reply, mode: .brightness)?[10], 0x81, "brightness, screensaver bit kept")
         XCTAssertEqual(try XCTUnwrap(Proto.displayBrightness(from: reply, byte: 0x80))[10], 0x31,
                        "the stopwatch screen still gets its brightness, dial byte kept")
         reply[10] = 0x21
@@ -334,7 +337,7 @@ final class ProtocolTests: XCTestCase {
     }
 
     /// A mode switch keeps what the keyboard reported (the dial's profile
-    /// list above all) and turns the screensaver off.
+    /// list and screensaver / turn-off switches) while changing the mode nibble.
     func testModeWriteKeepsSettings() throws {
         // Profile list with profile 2 listed (02), clock with screensaver on.
         let reply = Proto.packet([0x11, 0x14, 0x00, 0x00, 0x01, 0xFF, 0x00, 0xF0, 0xCC, 0x20, 0x11, 0x2C, 0x01, 0x1E, 0x00,
@@ -342,14 +345,14 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(DeviceState(raw: reply).mainMode, .clock)
         XCTAssertEqual(DeviceState(raw: reply).dockProfiles, [0x01, 0x02, 0x13, 0x14, 0x15])
         let p = try XCTUnwrap(Proto.modeWrite(from: reply, mode: .cpu))
-        XCTAssertEqual(p[10], 0x90, "CPU, screensaver off")
+        XCTAssertEqual(p[10], 0x91, "CPU, screensaver bit kept")
         XCTAssertEqual(Array(p[11...19]), Array(reply[11...19]), "timers and profile list as read")
         XCTAssertEqual(Array(p[0...4]), [0x11, 0x14, 0x00, 0x01, 0x01])
         XCTAssertEqual(p[20], 0x02)
         XCTAssertEqual(DeviceState(raw: p).mainMode, .cpu)
         var turnOff = reply
         turnOff[10] = 0x13
-        XCTAssertEqual(try XCTUnwrap(Proto.modeWrite(from: turnOff, mode: .clock))[10], 0x12, "turn-off bit kept")
+        XCTAssertEqual(try XCTUnwrap(Proto.modeWrite(from: turnOff, mode: .clock))[10], 0x13, "screensaver and turn-off bits kept")
         XCTAssertNil(Proto.modeWrite(from: Proto.packet([0x11, 0x00]), mode: .clock))
     }
 
@@ -444,7 +447,7 @@ final class ProtocolTests: XCTestCase {
         let reply = Proto.packet([0x11, 0x14, 0x00, 0x00, 0x01, 0xFF, 0x00, 0xF0, 0xCC, 0x20, 0x11, 0x2C, 0x01, 0x1E, 0x00,
                                   0x01, 0x02, 0x13, 0x14, 0x15, 0x02, 0x00, 0x32])
         let digital = try XCTUnwrap(Proto.modeWrite(from: reply, mode: .clock, digitalClock: true))
-        XCTAssertEqual(digital[10], 0x20, "digital clock high nibble 0x20 with screensaver bit off")
+        XCTAssertEqual(digital[10], 0x21, "digital clock high nibble 0x20 with screensaver bit kept")
         XCTAssertEqual(DeviceState(raw: digital).mainMode, .clock)
         XCTAssertEqual(Proto.modeSwitch(deviceBytes: [0xF0, 0xCC, 0x20], mode: .clock, digitalClock: true)[10], 0x20)
 
@@ -457,5 +460,66 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(DeviceState(raw: probe).knownDialMenuName, "brightness")
         probe[10] = 0x51
         XCTAssertNil(DeviceState(raw: probe).knownDialMenuName)
+    }
+
+    func testDialSettingsRoundTripAndValidation() throws {
+        var reply = Proto.packet([0x11, 0x14, 0x00, 0x00, 0x01, 0xDF, 0x14, 0xF0, 0xCC, 0x20, 0x93, 0x2C, 0x01, 0x78, 0x00,
+                                  0x01, 0x02, 0x13, 0x14, 0x15, 0x02, 0x00, 0x32,
+                                  0xE4, 0xCB, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+        let ds = try XCTUnwrap(DeviceState(raw: reply).dialSettings)
+        XCTAssertEqual(ds.menuMask, 0xDF)
+        XCTAssertFalse(ds.isEnabled(.pcInfo))
+        XCTAssertTrue(ds.isEnabled(.clock))
+        XCTAssertEqual(ds.menuColor, RGB(r: 0xF0, g: 0xCC, b: 0x20))
+        XCTAssertTrue(ds.screensaverEnabled)
+        XCTAssertTrue(ds.turnOffEnabled)
+        XCTAssertEqual(ds.screensaverSeconds, 300)
+        XCTAssertEqual(ds.turnOffSeconds, 120)
+        XCTAssertEqual(ds.doubleClickSpeed, 50)
+
+        var zeroMenus = ds
+        zeroMenus.menuMask = 0
+        XCTAssertNil(Proto.dialSettingsWrite(from: reply, zeroMenus), "menuMask 0 must be refused")
+
+        let updated = DialSettings(menuMask: 0xAB, menuColor: RGB(r: 0x10, g: 0x20, b: 0x30),
+                                   screensaverEnabled: false, turnOffEnabled: true,
+                                   screensaverSeconds: 5000, turnOffSeconds: 0, doubleClickSpeed: 250)
+        let pkt = try XCTUnwrap(Proto.dialSettingsWrite(from: reply, updated))
+        XCTAssertEqual(pkt[4], 0x01, "byMMDockPlug preserved")
+        XCTAssertEqual(pkt[20], 0x02, "byNumpadPlug preserved")
+        XCTAssertEqual(pkt[6], 0x14, "menu index preserved")
+        XCTAssertEqual(Array(pkt[15...19]), [0x01, 0x02, 0x13, 0x14, 0x15], "dock profiles preserved")
+        XCTAssertEqual(Array(pkt[23...32]), Array(reply[23...32]), "exBrightness preserved")
+        XCTAssertEqual(pkt[5], 0xAB)
+        XCTAssertEqual(Array(pkt[7...9]), [0x10, 0x20, 0x30])
+        XCTAssertEqual(pkt[10], 0x92, "high nibble 0x90 kept; screensaver off, turn-off on")
+        XCTAssertEqual(Int(pkt[11]) | (Int(pkt[12]) << 8), 1800, "screensaver clamped to 1800 s")
+        XCTAssertEqual(Int(pkt[13]) | (Int(pkt[14]) << 8), 1, "turn-off clamped to at least 1 s")
+        XCTAssertEqual(pkt[22], 200, "double-click speed clamped to 200")
+
+        reply[10] = 0x21
+        var onlyFlipTurnOff = try XCTUnwrap(DeviceState(raw: reply).dialSettings)
+        onlyFlipTurnOff.screensaverEnabled = true
+        onlyFlipTurnOff.turnOffEnabled = false
+        let pkt2 = try XCTUnwrap(Proto.dialSettingsWrite(from: reply, onlyFlipTurnOff))
+        XCTAssertEqual(pkt2[10] & 0xF0, 0x20)
+        XCTAssertEqual(pkt2[10] & 0x03, 0x01)
+    }
+
+    func testBoardSettings12Commands() {
+        XCTAssertEqual(Array(Proto.settingRead(Proto.settingIndicatorLed).prefix(5)), [0x12, 0x07, 0x00, 0x00, 0x00])
+        XCTAssertEqual(Array(Proto.settingWrite(Proto.settingIndicatorLed, value: 1).prefix(5)), [0x12, 0x07, 0x00, 0x01, 0x01])
+        XCTAssertEqual(Array(Proto.settingWrite(Proto.settingSyncAcrossProfiles, value: 1).prefix(5)), [0x12, 0x08, 0x00, 0x01, 0x01])
+        XCTAssertEqual(Array(Proto.settingWrite(Proto.settingGameModeStatus, value: 1).prefix(5)), [0x12, 0x09, 0x00, 0x01, 0x01])
+
+        let opts: GameModeOptions = [.shiftTab, .winKey, .altTab]
+        XCTAssertEqual(opts.rawValue, 0x0D)
+        XCTAssertEqual(Array(Proto.settingWrite(Proto.settingGameMode, value: opts.rawValue).prefix(5)),
+                       [0x12, 0x06, 0x00, 0x01, 0x0D])
+
+        let readReply = Proto.packet([0x12, 0x06, 0x00, 0x00, 0x04])
+        XCTAssertEqual(Proto.settingReplyValue(in: readReply, sub: Proto.settingGameMode), 0x04)
+        let writeEcho = Proto.packet([0x12, 0x06, 0x00, 0x01, 0x0F])
+        XCTAssertNil(Proto.settingReplyValue(in: writeEcho, sub: Proto.settingGameMode), "write echoes must be ignored")
     }
 }

@@ -29,6 +29,8 @@ struct DialFace: View {
                             AnalogClock(date: ctx.date)
                         }
                     }
+                case .stopwatch, .timer:
+                    ChronoFace(mode: mode, size: d)
                 default:
                     MetricFace(mode: mode, size: d)
                 }
@@ -106,6 +108,7 @@ struct MetricFace: View {
         case .hd: return ("internaldrive.fill", tr("metric.disk"), Theme.amber, 0.58)
         case .network: return ("network", tr("metric.network"), Theme.cyan, 0.15)
         case .ram: return ("memorychip.fill", "RAM", Theme.pink, 0.66)
+        case .brightness: return ("sun.max.fill", tr("mode.brightness"), Theme.amber, 0.75)
         default: return ("gauge.medium", "APM", Theme.orange, 0.4)
         }
     }
@@ -128,6 +131,25 @@ struct MetricFace: View {
                     .foregroundStyle(.white)
                 Text(label).font(.system(size: size * 0.06, weight: .bold)).foregroundStyle(.white.opacity(0.55))
             }
+        }
+    }
+}
+
+/// The dial's stopwatch and timer, run on the dial itself: a still preview.
+struct ChronoFace: View {
+    var mode: Proto.MainMode
+    var size: CGFloat
+
+    var body: some View {
+        let stopwatch = mode == .stopwatch
+        VStack(spacing: size * 0.03) {
+            Image(systemName: stopwatch ? "stopwatch" : "timer")
+                .font(.system(size: size * 0.12, weight: .semibold)).foregroundStyle(Theme.sky)
+            Text(stopwatch ? "00:00.00" : "05:00")
+                .font(.system(size: size * (stopwatch ? 0.15 : 0.2), weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(.white)
+            Text(tr(stopwatch ? "mode.stopwatch" : "mode.timer"))
+                .font(.system(size: size * 0.06, weight: .bold)).foregroundStyle(.white.opacity(0.55))
         }
     }
 }

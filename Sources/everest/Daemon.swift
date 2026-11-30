@@ -498,10 +498,11 @@ enum Daemon {
                     nightApplied = nil   // the night steps again, at the next check
                 }
                 // The dial falls back to the picture (the Mountain logo) after
-                // a power-up or its own screensaver. When the chosen mode is
-                // not the picture, put it back, at most every 10 s. Other
-                // modes picked on the dial itself are left alone.
+                // a power-up or its own screensaver. When the screensaver is off
+                // and the chosen mode is not the picture, put it back, at most
+                // every 10 s. Other modes picked on the dial itself are left alone.
                 if packet[0] == 0x11, packet.count > 10, packet[1] == 0x14, !NightMode.active,
+                   (packet[10] & Proto.screensaverBit) == 0,
                    DeviceState(raw: packet).mainMode == .image,
                    now.timeIntervalSince(lastDialFix) >= 10 {
                     let wanted = cfg.profileIndex(profile).flatMap { cfg.profiles[$0].dialMode } ?? cfg.mainDisplayMode

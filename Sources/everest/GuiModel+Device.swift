@@ -35,6 +35,10 @@ extension EverestModel {
                 DispatchQueue.main.async {
                     self?.connected = false
                     self?.firmwareBlock = nil
+                    self?.dialSettings = nil
+                    self?.indicatorLedsOn = nil
+                    self?.gameModeOptions = nil
+                    self?.gameModeActive = nil
                     self?.attached = tr("device.notConnected")
                 }
                 return
@@ -50,12 +54,20 @@ extension EverestModel {
                     self.firmware = fw
                     self.attached = tr("device.blocked")
                     self.firmwareBlock = block
+                    self.dialSettings = nil
+                    self.indicatorLedsOn = nil
+                    self.gameModeOptions = nil
+                    self.gameModeActive = nil
                     self.enforceFirmwareBlock()
                 }
                 return
             }
             let layoutCode = kb.layoutCode
             let state = kb.state()
+            let dialSet = state?.dialSettings
+            let indLed = kb.getIndicatorLed()
+            let gmOpts = kb.getGameMode()
+            let gmStatus = kb.getGameModeStatus()
             kb.close()
             let mode = state.map { $0.knownDialMenuName ?? "?" } ?? "—"
             let summary: String = {
@@ -80,6 +92,10 @@ extension EverestModel {
                     self?.applyLayout()
                 }
                 self?.dialMode = mode
+                if self?.pendingDialSettingsWrite == nil, let dialSet { self?.dialSettings = dialSet }
+                if let indLed { self?.indicatorLedsOn = indLed }
+                if let gmOpts { self?.gameModeOptions = gmOpts }
+                if let gmStatus { self?.gameModeActive = gmStatus }
                 self?.firmware = fw
                 self?.firmwareBlock = nil
                 // What the dial shows now, not the setting: `mainDisplayMode`

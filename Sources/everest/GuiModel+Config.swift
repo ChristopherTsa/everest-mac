@@ -333,6 +333,81 @@ extension EverestModel {
         }
     }
 
+    // MARK: - Dial hardware settings & board settings
+
+    func updateDialSettings(debounce: TimeInterval = 0, _ mutate: (inout DialSettings) -> Void) {
+        guard var next = dialSettings else { return }
+        mutate(&next)
+        guard next.menuMask != 0 else {
+            report(tr("displays.dial.keepOneMenu"))
+            return
+        }
+        next = next.clamped()
+        dialSettings = next
+        pendingDialSettingsWrite?.cancel()
+        let wanted = next
+        var work: DispatchWorkItem!
+        work = DispatchWorkItem { [weak self] in
+            LedPlayer.waitForStopped()
+            guard let kb = try? Keyboard() else {
+                DispatchQueue.main.async {
+                    guard let self, self.pendingDialSettingsWrite === work else { return }
+                    self.pendingDialSettingsWrite = nil
+                    self.connected = false
+                    self.report(tr("device.keyboardUnavailable"), error: true)
+                }
+                return
+            }
+            defer { kb.close() }
+            kb.wake()
+            let applied = kb.setDialSettings(wanted)
+            DispatchQueue.main.async {
+                guard let self, self.pendingDialSettingsWrite === work else { return }
+                self.pendingDialSettingsWrite = nil
+                if let applied {
+                    self.dialSettings = applied
+                    self.report(tr("displays.dial.settingsSaved"))
+                } else {
+                    self.report(tr("displays.dial.settingsFailed"), error: true)
+                }
+            }
+        }
+        pendingDialSettingsWrite = work
+        device.asyncAfter(deadline: .now() + debounce, execute: work)
+    }
+
+    func resetDialMenuColor() {
+        updateDialSettings { $0.menuColor = RGB(r: 0xF0, g: 0xCC, b: 0x20) }
+    }
+
+    func setIndicatorLeds(_ on: Bool) {
+        indicatorLedsOn = on
+        let sync = syncBoardAcrossProfiles
+        runDevice(tr("keyboard.hardware.title")) { kb in
+            let ok = kb.withSyncAcrossProfiles(sync) { kb.setIndicatorLed(on) }
+            return ok ? tr("keyboard.hardware.saved") : tr("keyboard.hardware.failed")
+        }
+    }
+
+    func setGameModeOption(_ option: GameModeOptions, enabled: Bool) {
+        var opts = gameModeOptions ?? []
+        if enabled { opts.insert(option) } else { opts.remove(option) }
+        gameModeOptions = opts
+        let sync = syncBoardAcrossProfiles
+        runDevice(tr("keyboard.hardware.title")) { kb in
+            let ok = kb.withSyncAcrossProfiles(sync) { kb.setGameMode(opts) }
+            return ok ? tr("keyboard.hardware.saved") : tr("keyboard.hardware.failed")
+        }
+    }
+
+    func setGameModeActive(_ on: Bool) {
+        gameModeActive = on
+        let sync = syncBoardAcrossProfiles
+        runDevice(tr("keyboard.gameMode.title")) { kb in
+            let ok = kb.withSyncAcrossProfiles(sync) { kb.setGameModeStatus(on) }
+            return ok ? tr("keyboard.hardware.saved") : tr("keyboard.hardware.failed")
+        }
+    }
 
     // MARK: - Persistence
 

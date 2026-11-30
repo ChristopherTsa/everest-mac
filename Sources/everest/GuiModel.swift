@@ -63,6 +63,7 @@ enum ColorTarget: Equatable {
     case palette(Int)
     case firmware(Int)
     case brush
+    case dialMenuColor
 }
 
 /// Receives live changes from the shared macOS colour panel.
@@ -187,6 +188,12 @@ final class EverestModel: ObservableObject {
     var daemonRestarts = 0
     @Published var keyUpload: KeyUpload?
     @Published var dialUploading = false
+    @Published var dialSettings: DialSettings?
+    @Published var indicatorLedsOn: Bool?
+    @Published var gameModeOptions: GameModeOptions?
+    @Published var gameModeActive: Bool?
+    @Published var syncBoardAcrossProfiles = false
+    var pendingDialSettingsWrite: DispatchWorkItem?
     var quitting = false
     private var checkingAccessibility = false
     private var lastAccessibilityCheck = Date.distantPast
@@ -398,9 +405,10 @@ final class EverestModel: ObservableObject {
             let mode = kb.state().map { $0.knownDialMenuName ?? "?" }
             DispatchQueue.main.async {
                 guard let self else { return }
+                let wasConnected = self.connected
                 self.update(\.connected, true)
                 if let mode { self.update(\.dialMode, mode) }
-                if self.firmwareBlock != nil {
+                if self.firmwareBlock != nil || !wasConnected {
                     self.firmwareBlock = nil
                     self.unreadableStreak = 0
                     self.refreshDevice()

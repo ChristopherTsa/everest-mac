@@ -135,18 +135,6 @@ extension EverestModel {
         applyProfileDisplays(id: id, okMessage: tr("displays.brightness.saved"), failMessage: tr("displays.brightness.failed"))
     }
 
-    /// D1–D4 screens dark on the active profile: its numpad display byte in
-    /// the keyboard's settings, fixed 0 % (`0x80`) or following the lighting
-    /// (`0x00`); the dial's byte stays as the profile specifies it.
-    func setDScreensOff(_ off: Bool) {
-        let id = config.selectedProfile
-        updateProfile(id) {
-            $0.dScreensBrightness = off ? 0 : nil
-            $0.dScreensOff = off ? true : nil
-        }
-        applyProfileDisplays(id: id, okMessage: tr(off ? "status.dScreensOff" : "status.dScreensOn"), failMessage: tr("status.dScreensFailed"))
-    }
-
     private func applyProfileDisplays(id: Int, okMessage: String, failMessage: String) {
         guard let i = config.profileIndex(id) else { return }
         let profile = config.profiles[i]

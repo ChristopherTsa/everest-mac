@@ -199,6 +199,86 @@ final class Keyboard {
         return state().flatMap { $0.raw.count >= 33 ? Array($0.raw[23...32]) : nil }
     }
 
+    /// Write dial hardware settings (`11 14`) and read back until confirmed.
+    @discardableResult
+    func setDialSettings(_ dial: DialSettings) -> DialSettings? {
+        let wanted = dial.clamped()
+        guard let raw = state()?.raw,
+              let p = Proto.dialSettingsWrite(from: raw, wanted) else { return nil }
+        if raw.count >= 33, DeviceState(raw: raw).dialSettings == wanted,
+           raw[5] == p[5], Array(raw[7...14]) == Array(p[7...14]), raw[22] == p[22] {
+            return wanted
+        }
+        try? transport.write(p)
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.3)
+            if let s = state(), let current = s.dialSettings, current == wanted {
+                return current
+            }
+        }
+        return state()?.dialSettings
+    }
+
+    // MARK: - Board settings (`12 06`–`12 09`)
+
+    func readSetting(_ sub: UInt8) -> UInt8? {
+        transport.flush()
+        try? transport.write(Proto.settingRead(sub))
+        let deadline = Date().addingTimeInterval(0.8)
+        while Date() < deadline {
+            guard let r = transport.read(timeout: max(0.05, deadline.timeIntervalSinceNow)) else { return nil }
+            if let val = Proto.settingReplyValue(in: r, sub: sub) { return val }
+        }
+        return nil
+    }
+
+    @discardableResult
+    func writeSetting(_ sub: UInt8, value: UInt8) -> Bool {
+        send(Proto.settingWrite(sub, value: value)) != nil
+    }
+
+    func getIndicatorLed() -> Bool? {
+        readSetting(Proto.settingIndicatorLed).map { $0 != 0 }
+    }
+
+    @discardableResult
+    func setIndicatorLed(_ on: Bool) -> Bool {
+        writeSetting(Proto.settingIndicatorLed, value: on ? 1 : 0)
+    }
+
+    func getGameMode() -> GameModeOptions? {
+        readSetting(Proto.settingGameMode).map { GameModeOptions(rawValue: $0 & 0x0F) }
+    }
+
+    @discardableResult
+    func setGameMode(_ opts: GameModeOptions) -> Bool {
+        writeSetting(Proto.settingGameMode, value: opts.rawValue & 0x0F)
+    }
+
+    func getGameModeStatus() -> Bool? {
+        readSetting(Proto.settingGameModeStatus).map { $0 != 0 }
+    }
+
+    @discardableResult
+    func setGameModeStatus(_ on: Bool) -> Bool {
+        writeSetting(Proto.settingGameModeStatus, value: on ? 1 : 0)
+    }
+
+    @discardableResult
+    func setSyncAcrossProfiles(_ on: Bool) -> Bool {
+        writeSetting(Proto.settingSyncAcrossProfiles, value: on ? 1 : 0)
+    }
+
+    /// Run `body` with `SetSyncAcrossProfiles` temporarily enabled when requested,
+    /// always clearing `12 08` back to `0` afterwards just like Base Camp.
+    func withSyncAcrossProfiles<T>(_ enabled: Bool, _ body: () -> T) -> T {
+        guard enabled else { return body() }
+        _ = setSyncAcrossProfiles(true)
+        defer { _ = setSyncAcrossProfiles(false) }
+        return body()
+    }
+
     /// Lighting slot of the active profile, then check the keyboard is on
     /// it (`11 00` byte 11) and send it again if not. Returns the slot the
     /// keyboard reports.

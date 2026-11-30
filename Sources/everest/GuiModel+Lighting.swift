@@ -12,6 +12,7 @@ extension EverestModel {
         case .palette(let i): c = i < effect.palette.count ? effect.palette[i] : .white
         case .firmware(let i): c = firmwareLighting.color(i)
         case .brush: c = brush
+        case .dialMenuColor: c = dialSettings?.menuColor ?? RGB(r: 0xF0, g: 0xCC, b: 0x20)
         }
         let panel = NSColorPanel.shared
         panel.setTarget(colorTarget)
@@ -35,6 +36,8 @@ extension EverestModel {
             }
         case .brush:
             brush = rgb
+        case .dialMenuColor:
+            updateDialSettings(debounce: 0.35) { $0.menuColor = rgb }
         }
     }
 
@@ -74,6 +77,25 @@ extension EverestModel {
         source = .firmware
         stopPlayer()
         scheduleFirmwareApply(delay: 0)
+    }
+
+    func syncFirmwareLightingAcrossProfiles() {
+        source = .firmware
+        stopPlayer()
+        pendingApply?.cancel()
+        let fw = firmwareLighting
+        let profile = UInt8(config.selectedProfile)
+        for i in config.profiles.indices {
+            let mac = config.profiles[i].lighting?.mac ?? effect
+            config.profiles[i].lighting = LightingConfig(source: .firmware, firmware: fw, mac: mac)
+        }
+        persist()
+        runDevice(tr("status.applying")) { kb in
+            kb.withSyncAcrossProfiles(true) {
+                kb.apply(fw, save: true, profile: profile)
+            }
+            return tr("lighting.syncedAllProfiles", fw.effect.title)
+        }
     }
 
     func scheduleFirmwareApply(delay: TimeInterval = 0.35) {

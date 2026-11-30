@@ -199,13 +199,20 @@ struct FirmwareInspector: View {
                     }
                 }
                 Divider().overlay(Theme.stroke)
-                HStack {
+                VStack(alignment: .leading, spacing: 10) {
                     Caption(tr("lighting.savedInProfile"), icon: "internaldrive")
-                    Spacer()
-                    Button { model.applyFirmwareNow() } label: {
-                        Label(tr("lighting.reapply"), systemImage: "arrow.clockwise")
+                    HStack(spacing: 8) {
+                        Button { model.syncFirmwareLightingAcrossProfiles() } label: {
+                            Label(tr("lighting.syncAll"), systemImage: "square.stack.3d.up")
+                        }
+                        .buttonStyle(.compact())
+                        .help(tr("lighting.syncAllNote"))
+                        Spacer()
+                        Button { model.applyFirmwareNow() } label: {
+                            Label(tr("lighting.reapply"), systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(.compact())
                     }
-                    .buttonStyle(.compact())
                 }
             }
         }

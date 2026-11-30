@@ -79,13 +79,18 @@ enum Proto {
     // MARK: - Main display mode
 
     enum MainMode: String, CaseIterable {
-        case image, clock, volume, cpu, gpu, hd, network, ram, apm
+        case image, clock, stopwatch, timer, volume, brightness, cpu, gpu, hd, network, ram, apm
 
+        /// Byte 10's display nibble (Base Camp's screensaver types), screensaver
+        /// bit on.
         var menuByte: UInt8 {
             switch self {
             case .image: return 0x01
             case .clock: return 0x11
+            case .stopwatch: return 0x31
+            case .timer: return 0x41
             case .volume: return 0x71
+            case .brightness: return 0x81
             case .cpu: return 0x91
             case .gpu: return 0xA1
             case .hd: return 0xB1
@@ -121,6 +126,7 @@ enum Proto {
     /// dial shows, bit 0 = screensaver on, bit 1 = turn-off on
     /// (BaseCamp-Linux, verified there).
     static let screensaverBit: UInt8 = 0x01
+    static let turnOffBit: UInt8 = 0x02
 
     /// `11 14 00 01 <29 bytes>` (SDKDLL `SetExtendInfo`) built from the block
     /// the keyboard reported, so only what `change` touches differs. Bytes 4
@@ -152,11 +158,35 @@ enum Proto {
     }
 
     /// The dial switched to `mode` on top of what the keyboard reported:
-    /// the display nibble changes, the screensaver bit goes off, the
-    /// turn-off bit and every other byte stay.
+    /// the display nibble changes while the low bits (screensaver, turn-off)
+    /// and every other byte stay.
     static func modeWrite(from settings: [UInt8], mode: MainMode, digitalClock: Bool = false) -> [UInt8]? {
         settingsWrite(from: settings) { p in
-            p[10] = (mode.menuByte(digitalClock: digitalClock) & 0xF0) | (p[10] & 0x0F & ~screensaverBit)
+            p[10] = (mode.menuByte(digitalClock: digitalClock) & 0xF0) | (p[10] & 0x0F)
+        }
+    }
+
+    /// Dial hardware settings write (`11 14 00 01`) preserving plugged flags,
+    /// current dial display nibble, dock profile list, and per-profile display
+    /// brightness bytes. Returns nil when `menuMask` is 0 (rejected by SDKDLL).
+    static func dialSettingsWrite(from settings: [UInt8], _ dial: DialSettings) -> [UInt8]? {
+        guard dial.menuMask != 0 else { return nil }
+        return settingsWrite(from: settings) { p in
+            p[5] = dial.menuMask
+            p[7] = dial.menuColor.r
+            p[8] = dial.menuColor.g
+            p[9] = dial.menuColor.b
+            var low = p[10] & 0x0F
+            if dial.screensaverEnabled { low |= screensaverBit } else { low &= ~screensaverBit }
+            if dial.turnOffEnabled { low |= turnOffBit } else { low &= ~turnOffBit }
+            p[10] = (p[10] & 0xF0) | low
+            let ss = max(1, min(1800, dial.screensaverSeconds))
+            p[11] = UInt8(ss & 0xFF)
+            p[12] = UInt8(ss >> 8)
+            let to = max(1, min(1800, dial.turnOffSeconds))
+            p[13] = UInt8(to & 0xFF)
+            p[14] = UInt8(to >> 8)
+            p[22] = UInt8(max(0, min(200, dial.doubleClickSpeed)))
         }
     }
 
@@ -174,8 +204,7 @@ enum Proto {
     /// must be kept verbatim as reported by the keyboard. A settings write, not
     /// a picture or sector write; no SaveFlash follows it.
     static func displayBrightness(from settings: [UInt8], bytes: [UInt8]) -> [UInt8]? {
-        // Any dial mode: the write keeps byte 10 as read, so the stopwatch,
-        // timer or brightness screens (no MainMode case) work too.
+        // Any dial mode: the write keeps byte 10 as read.
         guard bytes.count == 10 else { return nil }
         return settingsWrite(from: settings) { p in
             for i in 0..<10 { p[23 + i] = bytes[i] }
@@ -295,6 +324,30 @@ enum Proto {
         packet([0x14, 0x21, key, 0x00, newKey, modifiers])
     }
 
+    // MARK: - Board settings (`12 06`–`12 09`)
+
+    static let settingGameMode: UInt8 = 0x06
+    static let settingIndicatorLed: UInt8 = 0x07
+    static let settingSyncAcrossProfiles: UInt8 = 0x08
+    static let settingGameModeStatus: UInt8 = 0x09
+
+    /// `12 <sub> 00 00` — read a persistent keyboard setting.
+    static func settingRead(_ sub: UInt8) -> [UInt8] {
+        packet([0x12, sub, 0x00, 0x00])
+    }
+
+    /// `12 <sub> 00 01 <value>` — write a persistent keyboard setting.
+    static func settingWrite(_ sub: UInt8, value: UInt8) -> [UInt8] {
+        packet([0x12, sub, 0x00, 0x01, value])
+    }
+
+    /// Reply value byte from `12 <sub> 00 00 <value>`, ignoring write echoes (`00 01`).
+    static func settingReplyValue(in packet: [UInt8], sub: UInt8) -> UInt8? {
+        guard packet.count >= 5, packet[0] == 0x12, packet[1] == sub,
+              packet[2] == 0x00, packet[3] == 0x00 else { return nil }
+        return packet[4]
+    }
+
     // MARK: - Image upload (feature reports)
 
     /// `aa 55 21 <dest>` — set the image destination. 0x03 dial, 0x04 display keys.
@@ -360,6 +413,55 @@ enum Proto {
     }
 }
 
+/// Top-level dial menus controlled by `FW_EXTEND_INFO.byMMDockShowMenu` (bit `0..7`).
+enum DialMenu: UInt8, CaseIterable, Identifiable {
+    case clock = 0
+    case profile = 1
+    case lighting = 2
+    case volume = 3
+    case brightness = 4
+    case pcInfo = 5
+    case apm = 6
+    case custom = 7
+
+    var id: UInt8 { rawValue }
+    var bit: UInt8 { 1 << rawValue }
+}
+
+/// Dial hardware configuration decoded from / written to `11 14` (`FW_EXTEND_INFO`).
+struct DialSettings: Equatable {
+    var menuMask: UInt8
+    var menuColor: RGB
+    var screensaverEnabled: Bool
+    var turnOffEnabled: Bool
+    var screensaverSeconds: Int
+    var turnOffSeconds: Int
+    var doubleClickSpeed: Int
+
+    func isEnabled(_ menu: DialMenu) -> Bool {
+        menuMask & menu.bit != 0
+    }
+
+    func clamped() -> DialSettings {
+        var copy = self
+        if copy.menuMask == 0 { copy.menuMask = 0x01 }
+        copy.screensaverSeconds = max(1, min(1800, copy.screensaverSeconds))
+        copy.turnOffSeconds = max(1, min(1800, copy.turnOffSeconds))
+        copy.doubleClickSpeed = max(0, min(200, copy.doubleClickSpeed))
+        return copy
+    }
+}
+
+/// Key combinations blocked while Game Mode (`Fn + Pause` / `12 09`) is active (`12 06`).
+struct GameModeOptions: OptionSet, Equatable {
+    let rawValue: UInt8
+
+    static let shiftTab = GameModeOptions(rawValue: 1 << 0)
+    static let altF4 = GameModeOptions(rawValue: 1 << 1)
+    static let winKey = GameModeOptions(rawValue: 1 << 2)
+    static let altTab = GameModeOptions(rawValue: 1 << 3)
+}
+
 /// The keyboard's current report (reply to the 0x11 0x14 keepalive).
 struct DeviceState {
     let raw: [UInt8]
@@ -381,24 +483,14 @@ struct DeviceState {
     /// Matched on the high nibble: the low bits are the screensaver and
     /// turn-off switches, not the mode.
     /// Base Camp's display nibbles: 0 image, 1 and 2 clock, 3 stopwatch,
-    /// 4 timer, 7 volume, 8 brightness, 9–D PC info, E APM. Stopwatch, timer
-    /// and brightness have no MainMode case: nil for them.
+    /// 4 timer, 7 volume, 8 brightness, 9–D PC info, E APM.
     var mainMode: Proto.MainMode? {
         if modeByte & 0xF0 == 0x20 { return .clock }
         return Proto.MainMode.allCases.first { $0.menuByte & 0xF0 == modeByte & 0xF0 }
     }
 
-    /// Name for any known dial menu nibble, including menus without a
-    /// `MainMode` selector case (`stopwatch`, `timer`, `brightness`).
-    var knownDialMenuName: String? {
-        if let m = mainMode { return m.rawValue }
-        switch modeByte & 0xF0 {
-        case 0x30: return "stopwatch"
-        case 0x40: return "timer"
-        case 0x80: return "brightness"
-        default: return nil
-        }
-    }
+    /// Name of the dial's display, nil for a nibble this code does not know.
+    var knownDialMenuName: String? { mainMode?.rawValue }
     /// What the dial's Profile menu lists (bytes 15–19).
     var dockProfiles: [UInt8] { raw.count > 19 ? Array(raw[Proto.dockProfilesRange]) : [] }
 
@@ -417,6 +509,19 @@ struct DeviceState {
     var turnOffSeconds: Int {
         guard body.count > 11 else { return 0 }
         return Int(body[body.startIndex + 9]) | (Int(body[body.startIndex + 10]) << 8)
+    }
+
+    var dialSettings: DialSettings? {
+        guard raw.count >= 33, raw[0] == 0x11, raw[1] == 0x14 else { return nil }
+        return DialSettings(
+            menuMask: raw[5],
+            menuColor: RGB(r: raw[7], g: raw[8], b: raw[9]),
+            screensaverEnabled: (raw[10] & Proto.screensaverBit) != 0,
+            turnOffEnabled: (raw[10] & Proto.turnOffBit) != 0,
+            screensaverSeconds: screensaverSeconds,
+            turnOffSeconds: turnOffSeconds,
+            doubleClickSpeed: Int(raw[22])
+        ).clamped()
     }
 
     var attachedSummary: String {
