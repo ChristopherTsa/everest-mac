@@ -536,19 +536,6 @@ extension L10n {
         "status.configReloaded": "Asetuksia muutettiin sovelluksen ulkopuolella, ja ne ladattiin uudelleen.",
 
         // MARK: pad
-        "mrr.connected": "Yhdistetty",
-        "mrr.connect": "Yhdistä",
-        "mrr.loading": "Luetaan lukujasi…",
-        "live.revenueToday": "Myynti tänään",
-        "live.revenue30Days": "Myynti 30 päivää",
-        "live.commitsToday": "Commitit tänään",
-        "live.today": "tänään",
-        "live.days30": "30 päivää",
-        "mrr.subtitle": "MRR, myynti ja commitit DisplayPadin näppäimillä",
-        "mrr.disconnect": "Katkaise",
-        "mrr.note": "Luo henkilökohtainen käyttötunnus MRRCalendarissa (Account › Integrations). Se säilytetään avainnipussa ja lukee vain lukujasi.",
-        "mrr.unauthorized": "Tunnus hylättiin: tarkista se tai luo uusi.",
-        "mrr.failed": "MRRCalendariin ei saatu yhteyttä (%1$@).",
         "night.displays": "Laita myös Macin näytöt lepoon",
         "night.displaysNote": "Vain näytöt, ei Macia. Jos macOS kysyy salasanaa näytön sammuessa (Lukitusnäytön asetukset), istunto lukitaan yön ajaksi. Herättäminen paikan päällä (hiiri, näppäimistö) sytyttää kaiken; jos istuntoa ei avata 20 sekunnissa, yötila alkaa uudelleen. Etäistunto (RustDesk…) ei tee niin: näytöt näyttävät silloin paikan päällä mustaa, mutta etäkuva pysyy normaalina. Macin uudelleenkäynnistys lopettaa yötilan.",
         "action.night": "Yötila",
@@ -627,7 +614,6 @@ extension L10n {
         "pad.status.sent": "%1$@: lähetetty DisplayPadiin.",
         "pad.status.savedOffline": "%1$@: tallennettu — näytetään, kun DisplayPad kytketään.",
         "pad.status.failed": "DisplayPad: %1$@",
-        "mrr.guide": "Näin yhdistät MRR Calendarin ja näytät lukusi",
         // MARK: updates
         "app.credit": "Alkuperäinen tekijä: %1$@",
         "updates.check": "Tarkista päivitykset…",

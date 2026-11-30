@@ -536,19 +536,6 @@ extension L10n {
         "status.configReloaded": "Inställningarna ändrades utanför appen och har lästs in igen.",
 
         // MARK: pad
-        "mrr.connected": "Ansluten",
-        "mrr.connect": "Anslut",
-        "mrr.loading": "Läser dina siffror…",
-        "live.revenueToday": "Försäljning i dag",
-        "live.revenue30Days": "Försäljning 30 dagar",
-        "live.commitsToday": "Commits i dag",
-        "live.today": "i dag",
-        "live.days30": "30 dagar",
-        "mrr.subtitle": "MRR, försäljning och commits på DisplayPad-tangenterna",
-        "mrr.disconnect": "Koppla från",
-        "mrr.note": "Skapa en personlig åtkomsttoken i MRRCalendar (Account › Integrations). Den sparas i nyckelringen och läser bara dina siffror.",
-        "mrr.unauthorized": "Token avvisades: kontrollera den eller skapa en ny.",
-        "mrr.failed": "Kunde inte nå MRRCalendar (%1$@).",
         "night.displays": "Försätt även Macens skärmar i vila",
         "night.displaysNote": "Bara skärmarna, inte Macen. Om macOS kräver lösenord när skärmen stängs av (inställningar för Låsskärm) låses sessionen under natten. Väcks de vid skrivbordet (mus, tangentbord) tänds allt igen; låses sessionen inte upp inom 20 sekunder börjar nattläget om. En fjärrsession (RustDesk…) gör inte det: skärmarna visar då svart vid skrivbordet medan fjärrbilden är normal. En omstart av Macen avslutar nattläget.",
         "action.night": "Nattläge",
@@ -627,7 +614,6 @@ extension L10n {
         "pad.status.sent": "%1$@: skickad till DisplayPad.",
         "pad.status.savedOffline": "%1$@: sparad — visas när DisplayPad ansluts.",
         "pad.status.failed": "DisplayPad: %1$@",
-        "mrr.guide": "Så ansluter du MRR Calendar och visar dina siffror",
         // MARK: updates
         "app.credit": "Ursprungligen skapad av %1$@",
         "updates.check": "Sök efter uppdateringar…",

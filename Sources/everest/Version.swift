@@ -12,15 +12,6 @@ enum AppVersion {
     /// The project this one started from.
     static let originalRepositoryURL = URL(string: "https://github.com/alouisy/everest-mac")!
 
-    /// How to connect MRR Calendar, from System › MRRCalendar.
-    static let mrrCalendarGuideURL = URL(string: "https://mrrcalendar.com/guides/show-mrr-sales-commits-on-displaypad-stream-deck?ref=everest-app")!
-
-    /// Sent to MRR Calendar, whose admin shows which version a token uses.
-    static var userAgent: String {
-        let os = ProcessInfo.processInfo.operatingSystemVersion
-        return "everest-mac/\(number) (macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion))"
-    }
-
     /// Build stamp of the running app bundle, nil for a plain `swift build`.
     static var build: String? {
         guard Bundle.main.bundlePath.hasSuffix(".app") else { return nil }

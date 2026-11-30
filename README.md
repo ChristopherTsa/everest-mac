@@ -51,10 +51,6 @@ and it keeps itself up to date.
   volume by 2 %, as the dial counts (with macOS's volume display). macOS does
   not tell which keyboard a volume key came from, so while the dial shows
   that menu the volume keys of any keyboard move it by 2 % too.
-- **MRRCalendar on the pad** — with a personal access token from
-  [MRRCalendar](https://mrrcalendar.com) (System › MRRCalendar, kept in the
-  keychain), keys can show your MRR, today's and 30-day revenue and today's
-  commits, refreshed every five minutes.
 - **Night mode** — one key (or `everest night`) turns the key lighting, the
   dial and D1–D4 screens and the DisplayPad off and mutes the sound; the
   same key brings everything back as it was. Nothing is written to flash.
@@ -266,7 +262,6 @@ flags — that lighting and picture uploads still work. Please run
 | "Firmware not supported" covers the window | The keyboard is not on firmware 57 — see [Firmware](#firmware) |
 | The `\|` key left of Z prints nothing | macOS treats the board as ANSI: *Layout → Remap the ISO key* |
 | The keyboard stops answering after an interrupted upload | `everest recover`, or replug |
-| macOS asks to use the MRRCalendar token after upgrading to 0.2.0 | The app's signature changed once: choose *Always Allow*, or paste the token again |
 | The DisplayPad stays black | Plug it straight into the Mac (some hubs do not power its screen), and let the app or `everest listen` run: the pad shows nothing until a host switches it on |
 | "DisplayPad not drawing" (keys work, screens black) | It stopped taking pictures and a USB reset did not help: unplug it and plug it in again |
 | The dial is not on the mode chosen in the app | The app puts the dial back on its setting each time it starts: choose the mode on the **Displays** page (one chosen from the dial's own menu lasts until the next start) |

@@ -536,19 +536,6 @@ extension L10n {
         "status.configReloaded": "Le impostazioni sono state modificate fuori dall'app e sono state ricaricate.",
 
         // MARK: pad
-        "mrr.connected": "Connesso",
-        "mrr.connect": "Connetti",
-        "mrr.loading": "Lettura dei tuoi numeri…",
-        "live.revenueToday": "Vendite di oggi",
-        "live.revenue30Days": "Vendite 30 giorni",
-        "live.commitsToday": "Commit di oggi",
-        "live.today": "oggi",
-        "live.days30": "30 giorni",
-        "mrr.subtitle": "MRR, vendite e commit sui tasti del DisplayPad",
-        "mrr.disconnect": "Disconnetti",
-        "mrr.note": "Crea un token di accesso personale in MRRCalendar (Account › Integrations). Resta nel tuo portachiavi e legge solo i tuoi numeri.",
-        "mrr.unauthorized": "Il token è stato rifiutato: controllalo o creane uno nuovo.",
-        "mrr.failed": "Impossibile raggiungere MRRCalendar (%1$@).",
         "night.displays": "Metti in stop anche gli schermi del Mac",
         "night.displaysNote": "Solo gli schermi, non il Mac. Se macOS chiede la password quando lo schermo si spegne (impostazioni Blocco schermo), la sessione resta bloccata durante la notte. Risvegliarli alla scrivania (mouse, tastiera) riaccende tutto; se la sessione non viene sbloccata entro 20 secondi, la modalità notte riprende. Una sessione remota (RustDesk…) non lo fa: sulla scrivania gli schermi mostrano nero, l'immagine remota resta normale. Riavviare il Mac termina la modalità notte.",
         "action.night": "Modalità notte",
@@ -627,7 +614,6 @@ extension L10n {
         "pad.status.sent": "%1$@: inviato al DisplayPad.",
         "pad.status.savedOffline": "%1$@: salvato — verrà mostrato quando il DisplayPad sarà collegato.",
         "pad.status.failed": "DisplayPad: %1$@",
-        "mrr.guide": "Come collegare MRR Calendar e mostrare i tuoi numeri",
         // MARK: updates
         "app.credit": "Creato originariamente da %1$@",
         "updates.check": "Cerca aggiornamenti…",

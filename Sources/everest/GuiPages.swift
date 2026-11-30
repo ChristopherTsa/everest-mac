@@ -951,8 +951,6 @@ struct SystemPage: View {
                 }
             }
 
-            MRRCalendarCard(model: model)
-
             if model.updates.isEnabled {
                 UpdatesCard(updates: model.updates)
             }
@@ -1142,9 +1140,6 @@ struct AccessibilityBanner: View {
     }
 }
 
-/// MRRCalendar connection, in two states: not connected (paste a personal
-/// access token, Connect checks it before keeping it) and connected (the
-/// numbers it reads, and Disconnect).
 /// System › Updates. Only in release builds (see UpdateController).
 struct UpdatesCard: View {
     @ObservedObject var updates: UpdateController
@@ -1196,99 +1191,6 @@ struct UpdatesCard: View {
             }
             Spacer(minLength: 12)
             Toggle("", isOn: value).toggleStyle(.switch).labelsHidden().tint(Theme.indigo)
-        }
-    }
-}
-
-struct MRRCalendarCard: View {
-    @ObservedObject var model: EverestModel
-    @State private var token = ""
-    @State private var connected = MRRCalendar.isConfigured
-    @State private var metrics = MRRCalendar.latest()
-    @State private var connecting = false
-    @State private var error: String?
-
-    var body: some View {
-        Card("MRRCalendar", subtitle: tr("mrr.subtitle"), icon: "chart.line.uptrend.xyaxis", tint: Theme.emerald,
-             trailing: { if connected { Pill(text: tr("mrr.connected"), icon: "checkmark.circle.fill", tint: Theme.success) } }) {
-            if connected { connectedView } else { connectView }
-        }
-    }
-
-    private var connectedView: some View {
-        HStack(spacing: 12) {
-            if let m = metrics {
-                HStack(spacing: 8) {
-                    Pill(text: "MRR \(MRRCalendar.compactMoney(m.mrr, currency: m.currency))", icon: "chart.line.uptrend.xyaxis", tint: Theme.textSecondary)
-                    Pill(text: "\(tr("live.revenueToday")) \(MRRCalendar.compactMoney(m.revenue.today, currency: m.currency))", icon: "banknote", tint: Theme.textSecondary)
-                    if m.commits.available {
-                        Pill(text: "\(tr("live.commitsToday")) \(m.commits.today)", icon: "arrow.triangle.branch", tint: Theme.textSecondary)
-                    }
-                }
-            } else {
-                Caption(tr("mrr.loading"), icon: "hourglass")
-            }
-            Spacer()
-            Button(tr("mrr.disconnect")) {
-                MRRCalendar.setToken(nil)
-                connected = false
-                metrics = nil
-                error = nil
-            }
-            .buttonStyle(.compact(.ghost))
-        }
-        .task {
-            if metrics == nil, case .success(let m) = await MRRCalendar.refresh() { metrics = m }
-        }
-    }
-
-    private var connectView: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                SecureField("mrrc_…", text: $token)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 360)
-                    .onSubmit { connect() }
-                Button(tr("mrr.connect")) { connect() }
-                    .buttonStyle(.compact(.primary))
-                    .disabled(connecting || token.trimmingCharacters(in: .whitespaces).isEmpty)
-                if connecting { ProgressView().controlSize(.small) }
-            }
-            if let error {
-                Caption(error, icon: "exclamationmark.triangle.fill").foregroundStyle(Theme.amber)
-            }
-            Caption(tr("mrr.note"), icon: "key")
-            Link(tr("mrr.guide"), destination: AppVersion.mrrCalendarGuideURL)
-                .font(.ui(12, .medium))
-                .tint(Theme.emerald)
-        }
-    }
-
-    /// Keep the token only if MRRCalendar accepts it.
-    private func connect() {
-        let value = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
-        connecting = true
-        error = nil
-        MRRCalendar.setToken(value)
-        Task {
-            let result = await MRRCalendar.refresh()
-            await MainActor.run {
-                connecting = false
-                switch result {
-                case .success(let m):
-                    token = ""
-                    metrics = m
-                    connected = true
-                case .failure(let failure):
-                    MRRCalendar.setToken(nil)
-                    if case .unauthorized = failure {
-                        error = tr("mrr.unauthorized")
-                    } else {
-                        error = tr("mrr.failed", "\(failure)")
-                    }
-                }
-            }
         }
     }
 }

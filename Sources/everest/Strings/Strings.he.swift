@@ -536,19 +536,6 @@ extension L10n {
         "status.configReloaded": "ההגדרות שונו מחוץ לאפליקציה ונטענו מחדש.",
 
         // MARK: pad
-        "mrr.connected": "מחובר",
-        "mrr.connect": "התחברות",
-        "mrr.loading": "קורא את הנתונים שלך…",
-        "live.revenueToday": "מכירות היום",
-        "live.revenue30Days": "מכירות 30 יום",
-        "live.commitsToday": "קומיטים היום",
-        "live.today": "היום",
-        "live.days30": "30 יום",
-        "mrr.subtitle": "MRR, מכירות וקומיטים על מקשי ה־DisplayPad",
-        "mrr.disconnect": "ניתוק",
-        "mrr.note": "צרו אסימון גישה אישי ב־MRRCalendar (Account › Integrations). הוא נשמר במחזיק המפתחות ורק קורא את הנתונים שלכם.",
-        "mrr.unauthorized": "האסימון נדחה: בדקו אותו או צרו חדש.",
-        "mrr.failed": "לא ניתן להתחבר ל־MRRCalendar (%1$@).",
         "night.displays": "להעביר גם את מסכי ה־Mac למצב שינה",
         "night.displaysNote": "רק המסכים, לא ה־Mac. אם macOS מבקש סיסמה כשהמסך כבה (הגדרות מסך הנעילה), ההפעלה תינעל במהלך הלילה. העירה שלהם במקום (עכבר, מקלדת) מדליקה הכול; אם ההפעלה לא נפתחת תוך 20 שניות, מצב הלילה חוזר. הפעלה מרחוק (RustDesk…) לא עושה זאת: המסכים מציגים אז שחור במקום, והתמונה מרחוק נשארת רגילה. הפעלה מחדש של ה־Mac מסיימת את מצב הלילה.",
         "action.night": "מצב לילה",
@@ -627,7 +614,6 @@ extension L10n {
         "pad.status.sent": "%1$@: נשלח ל־DisplayPad.",
         "pad.status.savedOffline": "%1$@: נשמר — יוצג כשה־DisplayPad יחובר.",
         "pad.status.failed": "DisplayPad: %1$@",
-        "mrr.guide": "איך לחבר את MRR Calendar ולהציג את המספרים שלך",
         // MARK: updates
         "app.credit": "נוצר במקור על ידי %1$@",
         "updates.check": "בדיקת עדכונים…",

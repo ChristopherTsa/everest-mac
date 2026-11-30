@@ -536,19 +536,6 @@ extension L10n {
         "status.configReloaded": "Les réglages ont été modifiés en dehors de l'app et ont été rechargés.",
 
         // MARK: pad
-        "mrr.connected": "Connecté",
-        "mrr.connect": "Connecter",
-        "mrr.loading": "Lecture de vos chiffres…",
-        "live.revenueToday": "Ventes du jour",
-        "live.revenue30Days": "Ventes 30 jours",
-        "live.commitsToday": "Commits du jour",
-        "live.today": "jour",
-        "live.days30": "30 jours",
-        "mrr.subtitle": "MRR, ventes et commits sur les touches du DisplayPad",
-        "mrr.disconnect": "Déconnecter",
-        "mrr.note": "Créez un jeton d'accès personnel dans MRRCalendar (Account › Integrations). Il est gardé dans votre trousseau et ne fait que lire vos chiffres.",
-        "mrr.unauthorized": "Le jeton a été refusé : vérifiez-le ou créez-en un nouveau.",
-        "mrr.failed": "Impossible de joindre MRRCalendar (%1$@).",
         "night.displays": "Mettre aussi les écrans du Mac en veille",
         "night.displaysNote": "Les écrans seulement, pas le Mac. Si macOS demande le mot de passe à l'extinction de l'écran (réglages Écran verrouillé), la session est verrouillée pendant la nuit. Les réveiller sur place (souris, clavier) rallume tout ; si la session n'est pas déverrouillée dans les 20 secondes, le mode nuit reprend. Une prise en main à distance (RustDesk…) ne le fait pas : les écrans affichent alors du noir sur place, l'image à distance reste normale. Redémarrer le Mac met fin au mode nuit.",
         "action.night": "Mode nuit",
@@ -627,7 +614,6 @@ extension L10n {
         "pad.status.sent": "%1$@ : envoyé au DisplayPad.",
         "pad.status.savedOffline": "%1$@ : enregistré — affiché quand le DisplayPad sera branché.",
         "pad.status.failed": "DisplayPad : %1$@",
-        "mrr.guide": "Comment connecter MRR Calendar et afficher vos chiffres",
         // MARK: updates
         "app.credit": "Créé à l'origine par %1$@",
         "updates.check": "Rechercher les mises à jour…",

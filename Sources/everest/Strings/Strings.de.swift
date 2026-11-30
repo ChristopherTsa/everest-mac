@@ -536,19 +536,6 @@ extension L10n {
         "status.configReloaded": "Die Einstellungen wurden außerhalb der App geändert und neu geladen.",
 
         // MARK: pad
-        "mrr.connected": "Verbunden",
-        "mrr.connect": "Verbinden",
-        "mrr.loading": "Lese Ihre Zahlen…",
-        "live.revenueToday": "Umsatz heute",
-        "live.revenue30Days": "Umsatz 30 Tage",
-        "live.commitsToday": "Commits heute",
-        "live.today": "heute",
-        "live.days30": "30 Tage",
-        "mrr.subtitle": "MRR, Umsatz und Commits auf DisplayPad-Tasten",
-        "mrr.disconnect": "Trennen",
-        "mrr.note": "Erstellen Sie in MRRCalendar ein persönliches Zugriffstoken (Account › Integrations). Es liegt in Ihrem Schlüsselbund und liest nur Ihre Zahlen.",
-        "mrr.unauthorized": "Das Token wurde abgelehnt: prüfen Sie es oder erstellen Sie ein neues.",
-        "mrr.failed": "MRRCalendar nicht erreichbar (%1$@).",
         "night.displays": "Auch die Bildschirme des Mac in den Ruhezustand versetzen",
         "night.displaysNote": "Nur die Bildschirme, nicht der Mac. Verlangt macOS beim Ausschalten des Displays das Passwort (Einstellungen „Sperrbildschirm“), wird die Sitzung über Nacht gesperrt. Werden sie vor Ort geweckt (Maus, Tastatur), geht alles wieder an; wird die Sitzung nicht innerhalb von 20 Sekunden entsperrt, beginnt der Nachtmodus erneut. Eine Fernsteuerung (RustDesk…) tut das nicht: Die Bildschirme zeigen dann vor Ort Schwarz, das Bild aus der Ferne bleibt normal. Ein Neustart des Mac beendet den Nachtmodus.",
         "action.night": "Nachtmodus",
@@ -627,7 +614,6 @@ extension L10n {
         "pad.status.sent": "%1$@: an das DisplayPad gesendet.",
         "pad.status.savedOffline": "%1$@: gespeichert — wird angezeigt, sobald das DisplayPad angeschlossen ist.",
         "pad.status.failed": "DisplayPad: %1$@",
-        "mrr.guide": "So verbindest du MRR Calendar und zeigst deine Zahlen an",
         // MARK: updates
         "app.credit": "Ursprünglich erstellt von %1$@",
         "updates.check": "Nach Updates suchen…",

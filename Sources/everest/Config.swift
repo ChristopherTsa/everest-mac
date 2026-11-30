@@ -63,6 +63,23 @@ struct ButtonConfig: Codable {
     var nowPlayingStyle: NowPlaying.Style? = nil
 }
 
+extension ButtonConfig {
+    enum CodingKeys: String, CodingKey { case name, icon, iconPath, action, live, nowPlaying, nowPlayingStyle }
+
+    /// A live value this version no longer has (the MRRCalendar ones)
+    /// leaves the key without one instead of making the file unreadable.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        icon = try c.decodeIfPresent(Int.self, forKey: .icon)
+        iconPath = try c.decodeIfPresent(String.self, forKey: .iconPath)
+        action = try c.decode(ButtonAction.self, forKey: .action)
+        live = (try? c.decodeIfPresent(LiveMetric.self, forKey: .live)) ?? nil
+        nowPlaying = try c.decodeIfPresent(Bool.self, forKey: .nowPlaying)
+        nowPlayingStyle = try c.decodeIfPresent(NowPlaying.Style.self, forKey: .nowPlayingStyle)
+    }
+}
+
 /// What the lighting page shows on launch.
 struct LightingConfig: Codable {
     enum Source: String, Codable { case firmware, mac }

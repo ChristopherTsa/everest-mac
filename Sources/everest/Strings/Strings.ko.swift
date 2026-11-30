@@ -536,19 +536,6 @@ extension L10n {
         "status.configReloaded": "앱 밖에서 설정이 변경되어 다시 불러왔습니다.",
 
         // MARK: pad
-        "mrr.connected": "연결됨",
-        "mrr.connect": "연결",
-        "mrr.loading": "수치를 읽는 중…",
-        "live.revenueToday": "오늘 매출",
-        "live.revenue30Days": "30일 매출",
-        "live.commitsToday": "오늘 커밋",
-        "live.today": "오늘",
-        "live.days30": "30일",
-        "mrr.subtitle": "DisplayPad 키에 MRR, 매출, 커밋 표시",
-        "mrr.disconnect": "연결 해제",
-        "mrr.note": "MRRCalendar에서 개인 액세스 토큰을 만드세요(Account › Integrations). 키체인에 보관되며 수치만 읽습니다.",
-        "mrr.unauthorized": "토큰이 거부되었습니다. 확인하거나 새로 만드세요.",
-        "mrr.failed": "MRRCalendar에 연결할 수 없습니다(%1$@).",
         "night.displays": "Mac 화면도 잠자기",
         "night.displaysNote": "화면만 해당되며 Mac은 잠자지 않습니다. 화면이 꺼질 때 macOS가 암호를 요구하도록 설정되어 있으면(잠금 화면 설정) 밤 동안 세션이 잠깁니다. 책상에서 마우스나 키보드로 깨우면 모두 다시 켜지며, 20초 안에 세션 잠금을 해제하지 않으면 야간 모드가 다시 시작됩니다. 원격 세션(RustDesk 등)은 그렇지 않습니다. 이때 책상 위 화면은 검게 보이고 원격 화면은 정상으로 보입니다. Mac을 재시동하면 야간 모드가 끝납니다.",
         "action.night": "야간 모드",
@@ -627,7 +614,6 @@ extension L10n {
         "pad.status.sent": "%1$@: DisplayPad로 전송했습니다.",
         "pad.status.savedOffline": "%1$@: 저장됨 — DisplayPad를 연결하면 표시됩니다.",
         "pad.status.failed": "DisplayPad: %1$@",
-        "mrr.guide": "MRR Calendar를 연결하고 수치를 표시하는 방법",
         // MARK: updates
         "app.credit": "최초 제작자: %1$@",
         "updates.check": "업데이트 확인…",

@@ -578,4 +578,14 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(ActionKind.startValue(.mouse), "left")
         XCTAssertEqual(ActionKind.startValue(.multi), "[]")
     }
+
+    func testARemovedLiveValueLeavesTheKeyReadable() throws {
+        let json = #"{"name":"MRR","action":{"type":"url","value":"https://example.com"},"live":"mrr"}"#
+        let b = try JSONDecoder().decode(ButtonConfig.self, from: Data(json.utf8))
+        XCTAssertNil(b.live)
+        XCTAssertEqual(b.name, "MRR")
+        XCTAssertEqual(b.action.type, .url)
+        let cpu = try JSONDecoder().decode(ButtonConfig.self, from: Data(#"{"action":{"type":"none","value":""},"live":"cpu"}"#.utf8))
+        XCTAssertEqual(cpu.live, .cpu)
+    }
 }
