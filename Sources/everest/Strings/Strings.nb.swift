@@ -281,10 +281,7 @@ extension L10n {
         "menu.codexBarAccess": "Tilgang til CodexBar-data mangler…",
         "menu.tipCodexBar": "Everest — kan ikke lese dataene til CodexBar",
         "menu.tipUpdate": "Everest — oppdatering tilgjengelig",
-        "menu.disconnected": "Tastaturet er frakoblet",
-        "menu.firmwareBlocked": "Firmware støttes ikke — tastaturet blir latt være i fred",
         "menu.keyboardEffects": "Tastatureffekter",
-        "menu.launchAtLogin": "Start ved pålogging",
         "menu.macEffects": "Mac-effekter",
         "menu.manageProfiles": "Administrer profiler…",
         "menu.newProfile": "Ny profil",
@@ -447,7 +444,6 @@ extension L10n {
         // MARK: system
         "system.autoDaemon": "Aktiver tastene D1–D4 automatisk",
         "system.autoDaemonNote": "Daemonen starter med appen, kobler seg til igjen av seg selv når tastaturet kobles til på nytt, og starter på nytt hvis den stopper.",
-        "system.autostartHint": "Automatisk start ved pålogging: ./install-daemon.sh fra Terminal.",
         "system.background": "Everest jobber i bakgrunnen, fra menylinjen",
         "system.daemonSubtitle": "Kjører D1–D4-handlingene og sender verdier til dreieknappen",
         "system.daemonTitle": "D1–D4- og DisplayPad-handlinger",

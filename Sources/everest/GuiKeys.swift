@@ -97,7 +97,8 @@ extension EverestModel {
 
     func resetButtonIcon(_ t: KeyTarget) {
         guard t.isPad else { return resetButtonIcon(t.index) }
-        updatePadKey(t.index) { $0.iconPath = nil }
+        // A live value (CPU, clock…) is a picture too: clear it as well.
+        updatePadKey(t.index) { $0.iconPath = nil; $0.live = nil }
         drawPadKeys([t.index])
     }
 }

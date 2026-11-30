@@ -281,10 +281,7 @@ extension L10n {
         "menu.codexBarAccess": "Manca l'accesso ai dati di CodexBar…",
         "menu.tipCodexBar": "Everest — non può leggere i dati di CodexBar",
         "menu.tipUpdate": "Everest — aggiornamento disponibile",
-        "menu.disconnected": "Tastiera disconnessa",
-        "menu.firmwareBlocked": "Firmware non supportato — tastiera ignorata",
         "menu.keyboardEffects": "Effetti della tastiera",
-        "menu.launchAtLogin": "Avvia al login",
         "menu.macEffects": "Effetti del Mac",
         "menu.manageProfiles": "Gestisci profili…",
         "menu.newProfile": "Nuovo profilo",
@@ -447,7 +444,6 @@ extension L10n {
         // MARK: system
         "system.autoDaemon": "Attiva automaticamente i tasti D1–D4",
         "system.autoDaemonNote": "Il daemon si avvia con l'app, si riconnette da solo quando la tastiera viene ricollegata e riparte se si ferma.",
-        "system.autostartHint": "Avvio automatico al login: ./install-daemon.sh dal Terminale.",
         "system.background": "Everest lavora in background, dalla barra dei menu",
         "system.daemonSubtitle": "Esegue le azioni di D1–D4 e invia i valori al dial",
         "system.daemonTitle": "Azioni D1–D4 e DisplayPad",

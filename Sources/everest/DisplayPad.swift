@@ -272,8 +272,12 @@ final class DisplayPad {
         try request(PadProto.brightnessQuery, echo: 2, timeout: 0.6).flatMap(PadProto.brightness)
     }
 
+    /// Throws when the pad does not answer or refuses (`ff aa`): the caller
+    /// then tries again instead of believing the pad is lit.
     func setBrightness(_ percent: Int) throws {
-        _ = try request(PadProto.setBrightness(percent), echo: 2, timeout: 0.6)
+        guard let r = try request(PadProto.setBrightness(percent), echo: 2, timeout: 0.6), !PadProto.isError(r) else {
+            throw PadError.noAnswer
+        }
     }
 
     /// Pictures for several keys (BGR, 102 × 102), in RAM. Opens the pixel
@@ -285,7 +289,9 @@ final class DisplayPad {
         let pipe = try openPipe()
         defer { pipe.close() }
         for (key, bgr) in images {
-            guard try request(PadProto.keyImage(key), echo: 2, timeout: 1).map(PadProto.isImageReady) == true else {
+            // 3 bytes: a leftover "done" answer (`21 00 ff ff`) also starts
+            // with `21 00` and used to match, failing the transfer.
+            guard try request(PadProto.keyImage(key), echo: 3, timeout: 1).map(PadProto.isImageReady) == true else {
                 throw PadError.imageRejected(key)
             }
             try pipe.send(PadProto.pixelStream(bgr: bgr))
@@ -312,14 +318,8 @@ final class DisplayPad {
 extension ImageTools {
     /// An image file at the pad's key size, BGR (black where transparent).
     static func padBGR(path: String) throws -> [UInt8] {
-        guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else {
-            throw ImageError.cannotOpen(path)
-        }
-        guard let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else { throw ImageError.cannotDecode(path) }
-        // Square crop from the centre, so nothing is stretched.
-        let side = min(image.width, image.height)
-        let square = image.cropping(to: CGRect(x: (image.width - side) / 2, y: (image.height - side) / 2,
-                                               width: side, height: side)) ?? image
+        let image = try loadOrientedImage(path: path)
+        let square = aspectFillCrop(image, targetWidth: PadProto.keySide, targetHeight: PadProto.keySide)
         return try padBGR(image: square)
     }
 

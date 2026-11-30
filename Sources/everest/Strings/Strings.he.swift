@@ -281,10 +281,7 @@ extension L10n {
         "menu.codexBarAccess": "חסרה גישה לנתוני CodexBar…",
         "menu.tipCodexBar": "Everest — לא יכול לקרוא את נתוני CodexBar",
         "menu.tipUpdate": "Everest — עדכון זמין",
-        "menu.disconnected": "המקלדת מנותקת",
-        "menu.firmwareBlocked": "קושחה לא נתמכת — המקלדת לא נוגעים בה",
         "menu.keyboardEffects": "אפקטים של המקלדת",
-        "menu.launchAtLogin": "הפעלה בעת כניסה",
         "menu.macEffects": "אפקטים של ה-Mac",
         "menu.manageProfiles": "ניהול פרופילים…",
         "menu.newProfile": "פרופיל חדש",
@@ -447,7 +444,6 @@ extension L10n {
         // MARK: system
         "system.autoDaemon": "הפעל את המקשים D1–D4 אוטומטית",
         "system.autoDaemonNote": "ה-daemon מתחיל עם האפליקציה, מתחבר מחדש בעצמו כשהמקלדת מחוברת שוב, ומופעל מחדש אם הוא נעצר.",
-        "system.autostartHint": "הפעלה אוטומטית בעת כניסה: ‎./install-daemon.sh מה-Terminal.",
         "system.background": "Everest פועל ברקע, משורת התפריטים",
         "system.daemonSubtitle": "מריץ את פעולות D1–D4 ושולח ערכים לחוגה",
         "system.daemonTitle": "פעולות D1–D4 ו-DisplayPad",

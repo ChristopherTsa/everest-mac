@@ -99,6 +99,7 @@ extension EverestModel {
         let buttons = config.padButtons
         let level = config.padBrightness
         padSession { pad in
+            try pad.setBrightness(PadProto.backlight(for: level))
             try pad.setKeyImages(keys.map { ($0, PadDaemon.bgr(for: buttons[$0], brightness: level)) })
         } done: { [weak self] in self?.report(tr("pad.status.sent", label)) }
     }

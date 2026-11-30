@@ -281,10 +281,7 @@ extension L10n {
         "menu.codexBarAccess": "CodexBar 데이터 접근 권한 없음…",
         "menu.tipCodexBar": "Everest — CodexBar 데이터를 읽을 수 없음",
         "menu.tipUpdate": "Everest — 업데이트 가능",
-        "menu.disconnected": "키보드 연결 끊김",
-        "menu.firmwareBlocked": "지원되지 않는 펌웨어 — 키보드 무시됨",
         "menu.keyboardEffects": "키보드 효과",
-        "menu.launchAtLogin": "로그인 시 실행",
         "menu.macEffects": "Mac 효과",
         "menu.manageProfiles": "프로필 관리…",
         "menu.newProfile": "새 프로필",
@@ -447,7 +444,6 @@ extension L10n {
         // MARK: system
         "system.autoDaemon": "D1–D4 키 자동 활성화",
         "system.autoDaemonNote": "데몬은 앱과 함께 시작되고, 키보드를 다시 연결하면 스스로 재연결하며, 멈추면 다시 시작됩니다.",
-        "system.autostartHint": "로그인 시 자동 시작: 터미널에서 ./install-daemon.sh 실행.",
         "system.background": "Everest는 메뉴 막대에서 백그라운드로 작동합니다",
         "system.daemonSubtitle": "D1–D4 동작을 실행하고 다이얼에 값을 보냅니다",
         "system.daemonTitle": "D1–D4 및 DisplayPad 동작",

@@ -55,6 +55,9 @@ enum PadDaemon {
         }
         while true {
             autoreleasepool {
+                // Another process (the app's picture upload, `everest pad`)
+                // has the pad: do not open it under its feet.
+                if PadBusy.active { Thread.sleep(forTimeInterval: 0.5); return }
                 guard DisplayPad.isPresent else {
                     note("not connected — waiting for it", PadState(status: .absent))
                     retry = 2
@@ -255,14 +258,18 @@ enum PadDaemon {
                     }
                 }
 
-                // Key presses fire on the way down, like D1–D4.
+                // Key presses fire on the way down, like D1–D4. Keep draining
+                // events and updating `held` even during `PadBusy` so keys held
+                // across a CLI test or upload do not fire once it ends.
                 while let pressed = pad.nextEvent(timeout: 0.05) {
-                    let keys = cfg.padButtons(for: profile())
-                    for k in pressed.subtracting(held).sorted() where Date().timeIntervalSince(lastFired[k]) >= 0.25 {
-                        lastFired[k] = Date()
-                        let b = keys[k]
-                        log("P\(k + 1) pressed — \(b.name ?? b.action.type.rawValue): \(b.action.value)")
-                        ActionRunner.run(b.action)
+                    if !PadBusy.active {
+                        let keys = cfg.padButtons(for: profile())
+                        for k in pressed.subtracting(held).sorted() where Date().timeIntervalSince(lastFired[k]) >= 0.25 {
+                            lastFired[k] = Date()
+                            let b = keys[k]
+                            log("P\(k + 1) pressed — \(b.name ?? b.action.type.rawValue): \(b.action.value)")
+                            ActionRunner.run(b.action)
+                        }
                     }
                     held = pressed
                 }
@@ -360,6 +367,7 @@ enum PadCommand {
             guard DisplayPad.isPresent else { fail("Error: \(DisplayPad.PadError.notFound)") }
             PadBusy.set()
             defer { PadBusy.clear() }
+            Thread.sleep(forTimeInterval: 0.15)
             if let error = DisplayPad.resetUSB(locationID: nil) { PadBusy.clear(); fail("Error: USB reset refused (\(error.localizedDescription))") }
             let back = Date().addingTimeInterval(10)
             Thread.sleep(forTimeInterval: 1)

@@ -147,6 +147,87 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(try ImageTools.rgb565(image: solid(0, 0, 0), width: 240, height: 204).count, 97_920)
     }
 
+    func testImageAspectFillCrop() throws {
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+        // 200×100 with red 50 px side bands and a 100×100 green centre: 72×72 keeps pure green.
+        let wideCtx = CGContext(data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: srgb, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        wideCtx.setFillColor(CGColor(colorSpace: srgb, components: [1, 0, 0, 1])!)
+        wideCtx.fill(CGRect(x: 0, y: 0, width: 200, height: 100))
+        wideCtx.setFillColor(CGColor(colorSpace: srgb, components: [0, 1, 0, 1])!)
+        wideCtx.fill(CGRect(x: 50, y: 0, width: 100, height: 100))
+        let wideBytes = try ImageTools.rgb565(image: wideCtx.makeImage()!, width: 72, height: 72)
+        for i in stride(from: 0, to: wideBytes.count, by: 2) {
+            let px = UInt16(wideBytes[i]) | (UInt16(wideBytes[i + 1]) << 8)
+            XCTAssertEqual(px, 0x07E0)
+        }
+
+        // 100×200 with blue top/bottom 50 px bands and a 100×100 red centre: 240×204 keeps pure red.
+        let tallCtx = CGContext(data: nil, width: 100, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: srgb, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        tallCtx.setFillColor(CGColor(colorSpace: srgb, components: [0, 0, 1, 1])!)
+        tallCtx.fill(CGRect(x: 0, y: 0, width: 100, height: 200))
+        tallCtx.setFillColor(CGColor(colorSpace: srgb, components: [1, 0, 0, 1])!)
+        tallCtx.fill(CGRect(x: 0, y: 50, width: 100, height: 100))
+        let tallBytes = try ImageTools.rgb565(image: tallCtx.makeImage()!, width: 240, height: 204)
+        for i in stride(from: 0, to: tallBytes.count, by: 2) {
+            let px = UInt16(tallBytes[i]) | (UInt16(tallBytes[i + 1]) << 8)
+            XCTAssertEqual(px, 0xF800)
+        }
+    }
+
+    func testImageExifOrientation() throws {
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        // 4×2 bitmap with pure red at raw top-left (memory row 0, col 0 → CG y = 1, x = 0).
+        let srcCtx = CGContext(data: nil, width: 4, height: 2, bitsPerComponent: 8, bytesPerRow: 16,
+                               space: srgb, bitmapInfo: info)!
+        srcCtx.setFillColor(CGColor(colorSpace: srgb, components: [0, 0, 0, 1])!)
+        srcCtx.fill(CGRect(x: 0, y: 0, width: 4, height: 2))
+        srcCtx.setFillColor(CGColor(colorSpace: srgb, components: [1, 0, 0, 1])!)
+        srcCtx.fill(CGRect(x: 0, y: 1, width: 1, height: 1))
+        let src = srcCtx.makeImage()!
+
+        func markerCorner(_ img: CGImage) -> (x: Int, y: Int)? {
+            let w = img.width, h = img.height
+            var rgba = [UInt8](repeating: 0, count: w * h * 4)
+            let ok = rgba.withUnsafeMutableBytes { raw -> Bool in
+                guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                          bytesPerRow: w * 4, space: srgb, bitmapInfo: info) else { return false }
+                ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+                return true
+            }
+            guard ok else { return nil }
+            for y in 0..<h {
+                for x in 0..<w {
+                    let i = (y * w + x) * 4
+                    if rgba[i] > 200 && rgba[i + 1] < 50 && rgba[i + 2] < 50 { return (x, y) }
+                }
+            }
+            return nil
+        }
+
+        let expected: [(UInt32, Int, Int, Int, Int)] = [
+            // orientation, width, height, visual-top-based x, y
+            (1, 4, 2, 0, 0),
+            (2, 4, 2, 3, 0),
+            (3, 4, 2, 3, 1),
+            (4, 4, 2, 0, 1),
+            (5, 2, 4, 0, 0),
+            (6, 2, 4, 1, 0),
+            (7, 2, 4, 1, 3),
+            (8, 2, 4, 0, 3),
+        ]
+        for (o, ew, eh, ex, ey) in expected {
+            let oriented = ImageTools.orient(src, orientation: o)
+            XCTAssertEqual(oriented.width, ew, "orientation \(o) width")
+            XCTAssertEqual(oriented.height, eh, "orientation \(o) height")
+            let pos = try XCTUnwrap(markerCorner(oriented), "orientation \(o) marker missing")
+            XCTAssertEqual(pos.x, ex, "orientation \(o) x")
+            XCTAssertEqual(pos.y, ey, "orientation \(o) y")
+        }
+    }
+
     // MARK: Queries, dial, actions
 
     func testQueriesAndDial() {

@@ -4,7 +4,9 @@
 // errors are corrected here:
 //  - German, Italian, Nordic and Spanish index three keys on the F1/F11/F12
 //    LEDs (9, 99, 108): moved to the LEDs of the keys they print (1, 100, 109);
-//  - the ANSI tables (Hebrew, Korean) list `]` as 111, but its LED is 110.
+//  - the ANSI tables (Hebrew, Korean) list `]` as 111, but its LED is 110;
+//  - Portuguese puts the key right of `+` (DLLKeyId 28, printed `´`, listed
+//    as ","), on 111 as well as `~`: it is LED 110.
 enum LayoutLegends {
     static let overrides: [KeyboardLayout: [Int: String]] = [
         .french: [
@@ -112,6 +114,7 @@ enum LayoutLegends {
             102: "º",
             103: "-",
             109: "«",
+            110: "´",
             111: "~",
         ],
         .hebrew: [

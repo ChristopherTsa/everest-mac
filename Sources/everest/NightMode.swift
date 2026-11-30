@@ -57,7 +57,10 @@ enum NightMode {
         // password" setting. Asleep, a remote session's picture would go
         // black: `NightScreens` blacks the screens out instead.
         if Config.load().nightSleepsDisplays, NightScreens.remoteSession() == nil {
-            run("/usr/bin/pmset", ["displaysleepnow"], after: 4)
+            // Not if the night was cancelled within those 4 s.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 4) {
+                if NightMode.active { run("/usr/bin/pmset", ["displaysleepnow"], after: 0) }
+            }
         }
     }
 

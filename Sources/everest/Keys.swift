@@ -50,9 +50,8 @@ enum Keys {
         let mods = body.count > 0 ? body[0] : 0
         let keys = body.count > 2 ? Array(body[2...]) : []
         var names: [String] = []
-        var bits = mods
         let modNames = ["lctrl", "lshift", "lalt", "lgui", "rctrl", "rshift", "ralt", "rgui"]
-        for i in 0..<8 where bits & 1 == 1 { names.append(modNames[i]); bits >>= 1; if bits == 0 { break } }
+        for i in 0..<8 where mods & (1 << UInt8(i)) != 0 { names.append(modNames[i]) }
         for k in keys where k != 0 {
             names.append(usageNames[k] ?? String(format: "usage 0x%02x", k))
         }

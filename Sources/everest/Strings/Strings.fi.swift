@@ -281,10 +281,7 @@ extension L10n {
         "menu.codexBarAccess": "Pääsy CodexBarin tietoihin puuttuu…",
         "menu.tipCodexBar": "Everest — ei voi lukea CodexBarin tietoja",
         "menu.tipUpdate": "Everest — päivitys saatavilla",
-        "menu.disconnected": "Näppäimistö irrotettu",
-        "menu.firmwareBlocked": "Laiteohjelmistoa ei tueta — näppäimistöä ei käytetä",
         "menu.keyboardEffects": "Näppäimistön tehosteet",
-        "menu.launchAtLogin": "Käynnistä kirjautuessa",
         "menu.macEffects": "Macin tehosteet",
         "menu.manageProfiles": "Hallitse profiileja…",
         "menu.newProfile": "Uusi profiili",
@@ -447,7 +444,6 @@ extension L10n {
         // MARK: system
         "system.autoDaemon": "Ota D1–D4-näppäimet käyttöön automaattisesti",
         "system.autoDaemonNote": "Daemon käynnistyy sovelluksen mukana, yhdistyy itse uudelleen, kun näppäimistö liitetään takaisin, ja käynnistyy uudelleen, jos se pysähtyy.",
-        "system.autostartHint": "Automaattinen käynnistys kirjautuessa: ./install-daemon.sh Terminalista.",
         "system.background": "Everest toimii taustalla valikkopalkista käsin",
         "system.daemonSubtitle": "Suorittaa D1–D4-toiminnot ja lähettää arvoja valitsimeen",
         "system.daemonTitle": "D1–D4- ja DisplayPad-toiminnot",

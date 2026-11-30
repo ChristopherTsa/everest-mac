@@ -281,10 +281,7 @@ extension L10n {
         "menu.codexBarAccess": "Åtkomst till CodexBar-data saknas…",
         "menu.tipCodexBar": "Everest — kan inte läsa CodexBars data",
         "menu.tipUpdate": "Everest — uppdatering tillgänglig",
-        "menu.disconnected": "Tangentbordet är frånkopplat",
-        "menu.firmwareBlocked": "Firmware stöds inte — tangentbordet lämnas orört",
         "menu.keyboardEffects": "Tangentbordseffekter",
-        "menu.launchAtLogin": "Starta vid inloggning",
         "menu.macEffects": "Mac-effekter",
         "menu.manageProfiles": "Hantera profiler…",
         "menu.newProfile": "Ny profil",
@@ -447,7 +444,6 @@ extension L10n {
         // MARK: system
         "system.autoDaemon": "Aktivera tangenterna D1–D4 automatiskt",
         "system.autoDaemonNote": "Daemonen startar med appen, återansluter själv när tangentbordet ansluts igen och startar om om den stannar.",
-        "system.autostartHint": "Automatisk start vid inloggning: ./install-daemon.sh från Terminal.",
         "system.background": "Everest arbetar i bakgrunden, från menyraden",
         "system.daemonSubtitle": "Kör D1–D4-åtgärderna och skickar värden till ratten",
         "system.daemonTitle": "D1–D4- och DisplayPad-åtgärder",
