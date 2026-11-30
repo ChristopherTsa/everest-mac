@@ -17,6 +17,27 @@ enum ActiveProfileFile {
     }
 }
 
+/// The modules the daemon last saw attached (numpad, dock, and their sides).
+/// The keyboard reports them in every `11 14` reply, which only the daemon
+/// reads continuously; the app follows this file to draw what is plugged in.
+enum AttachedFile {
+    static var url: URL { Config.directory.appendingPathComponent("attached.json") }
+
+    static func write(_ arrangement: LedLayout.Arrangement) {
+        guard let data = try? JSONEncoder().encode(arrangement) else { return }
+        try? FileManager.default.createDirectory(at: Config.directory, withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
+    }
+
+    static func read() -> LedLayout.Arrangement? {
+        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(LedLayout.Arrangement.self, from: $0) }
+    }
+
+    static var stamp: Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+    }
+}
+
 /// Hardware profiles, the way Base Camp drives them.
 ///
 /// The Everest Max has five profiles (the dial's *Profile* menu cycles

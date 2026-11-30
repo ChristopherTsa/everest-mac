@@ -163,6 +163,8 @@ struct Config: Codable {
     var layoutOverride: KeyboardLayout?
     /// Last layout the keyboard reported, used until it is detected again.
     var lastLayout: KeyboardLayout?
+    /// Sides the numpad and the dock were last reported on (drawing and effects).
+    var lastArrangement: LedLayout.Arrangement?
     /// Run the D1–D4 listener whenever the app runs (and restart it if it dies).
     var daemonEnabled: Bool = true
     /// Closing the window keeps Everest in the menu bar instead of quitting.
@@ -231,7 +233,7 @@ struct Config: Codable {
 
     enum CodingKeys: String, CodingKey {
         case clockStyle, clockFormat, dialImagePath, monitorMode, mainDisplayMode, applyClockOnStart
-        case language, padBrightness, nightSleepsDisplays, layoutOverride, lastLayout, keepFlashActions, daemonEnabled, keepRunning, profiles, selectedProfile, autoSwitch, defaultProfile
+        case language, padBrightness, nightSleepsDisplays, layoutOverride, lastLayout, lastArrangement, keepFlashActions, daemonEnabled, keepRunning, profiles, selectedProfile, autoSwitch, defaultProfile
         case hideDockIcon
         case buttons, lighting   // legacy
     }
@@ -247,6 +249,7 @@ struct Config: Codable {
         keepFlashActions = try c.decodeIfPresent(Bool.self, forKey: .keepFlashActions) ?? false
         layoutOverride = try c.decodeIfPresent(KeyboardLayout.self, forKey: .layoutOverride)
         lastLayout = try c.decodeIfPresent(KeyboardLayout.self, forKey: .lastLayout)
+        lastArrangement = try? c.decodeIfPresent(LedLayout.Arrangement.self, forKey: .lastArrangement)
         daemonEnabled = try c.decodeIfPresent(Bool.self, forKey: .daemonEnabled) ?? true
         keepRunning = try c.decodeIfPresent(Bool.self, forKey: .keepRunning) ?? true
         hideDockIcon = try c.decodeIfPresent(Bool.self, forKey: .hideDockIcon) ?? false
@@ -294,6 +297,7 @@ struct Config: Codable {
         try c.encode(keepFlashActions, forKey: .keepFlashActions)
         try c.encodeIfPresent(layoutOverride, forKey: .layoutOverride)
         try c.encodeIfPresent(lastLayout, forKey: .lastLayout)
+        try c.encodeIfPresent(lastArrangement, forKey: .lastArrangement)
         try c.encode(daemonEnabled, forKey: .daemonEnabled)
         try c.encode(keepRunning, forKey: .keepRunning)
         try c.encode(hideDockIcon, forKey: .hideDockIcon)

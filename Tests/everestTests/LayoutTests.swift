@@ -115,4 +115,60 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(numLock?.top, "NUM")
         XCTAssertEqual(numLock?.label, "LOCK")
     }
+
+    func testArrangementFromTheKeyboard() {
+        // The user's board: dock on the right (byMMDockPlug 01), numpad on
+        // the left (byNumpadPlug 02).
+        var raw = Proto.packet([0x11, 0x14, 0x00, 0x00, 0x01, 0xFF, 0x51, 0xF0, 0xCC, 0x20, 0x13])
+        raw[20] = 0x02
+        XCTAssertEqual(DeviceState(raw: raw).arrangement, LedLayout.Arrangement(numpadLeft: true, dockLeft: false))
+        raw[4] = 0x02; raw[20] = 0x01
+        XCTAssertEqual(DeviceState(raw: raw).arrangement, LedLayout.Arrangement(numpadLeft: false, dockLeft: true))
+        raw[20] = 0x00
+        XCTAssertEqual(DeviceState(raw: raw).arrangement?.numpadAttached, false, "numpad unplugged")
+        XCTAssertEqual(DeviceState(raw: raw).arrangement?.dockAttached, true)
+        // A config written before the attached flags: both attached.
+        let old = try? JSONDecoder().decode(LedLayout.Arrangement.self, from: Data(#"{"dockLeft":false,"numpadLeft":true}"#.utf8))
+        XCTAssertEqual(old, LedLayout.Arrangement(numpadLeft: true, dockLeft: false))
+    }
+
+    func testUnpluggedModulesAreNotDrawn() {
+        LedLayout.use(.nordic, arrangement: LedLayout.Arrangement(numpadLeft: true, numpadAttached: false))
+        XCTAssertTrue(LedLayout.keys.allSatisfy { $0.zone == .main }, "no numpad keys, no D1–D4")
+        XCTAssertTrue(LedLayout.numpadChassis.isNull)
+        XCTAssertEqual(LedLayout.hiddenSideLeds.count, 14, "the numpad's side LEDs")
+        XCTAssertEqual(LedLayout.keys.map(\.x).min(), 0, "the main board back at the left edge")
+        XCTAssertEqual(LedLayout.keyField.width, 18.25, accuracy: 0.01, "effects run over the main board only")
+        LedLayout.use(.nordic, arrangement: .standard)
+        XCTAssertEqual(LedLayout.keyField, CGRect(x: 0, y: 0, width: 23.35, height: 6.25), "standard field as before")
+        LedLayout.use(.nordic, arrangement: LedLayout.Arrangement(dockAttached: false))
+        XCTAssertLessThan(LedLayout.bounds.minY, 0)
+        XCTAssertGreaterThan(LedLayout.bounds.minY, -1, "no dock above the board")
+        LedLayout.use(.uk, arrangement: .standard)
+    }
+
+    func testNumpadAndDockFollowTheirSide() {
+        LedLayout.use(.nordic, arrangement: .standard)
+        let pad = { LedLayout.keys.filter { $0.zone != .main } }
+        let main = { LedLayout.keys.filter { $0.zone == .main } }
+        XCTAssertGreaterThan(pad().map(\.x).min()!, main().map(\.x).max()!, "numpad right of the main board")
+        let standardSide = LedLayout.sidePositions
+
+        LedLayout.use(.nordic, arrangement: LedLayout.Arrangement(numpadLeft: true, dockLeft: false))
+        XCTAssertLessThan(pad().map { $0.x + $0.w }.max()!, main().map(\.x).min()!, "numpad left of the main board")
+        XCTAssertLessThan(LedLayout.numpadChassis.maxX, LedLayout.mainChassis.minX)
+        XCTAssertGreaterThan(LedLayout.dialCenter.x, LedLayout.mainChassis.midX, "dock still on the right")
+        let dial = CGRect(x: LedLayout.dialCenter.x - LedLayout.dialRadius, y: LedLayout.dialCenter.y - LedLayout.dialRadius,
+                          width: 2 * LedLayout.dialRadius, height: 2 * LedLayout.dialRadius)
+        XCTAssertTrue(LedLayout.bounds.contains(dial), "the dial is drawn whole")
+        for k in LedLayout.keys {
+            XCTAssertTrue(LedLayout.bounds.contains(CGRect(x: k.x, y: k.y, width: k.w, height: k.h)), k.label)
+        }
+        XCTAssertNotEqual(LedLayout.sidePositions.map(\.x), standardSide.map(\.x), "the side strips move with the modules")
+        XCTAssertEqual(LedLayout.sidePositions.count, LedLayout.sideLedCount)
+
+        LedLayout.use(.nordic, arrangement: LedLayout.Arrangement(numpadLeft: false, dockLeft: true))
+        XCTAssertLessThan(LedLayout.dialCenter.x, LedLayout.mainChassis.midX, "dock on the left half")
+        LedLayout.use(.uk, arrangement: .standard)
+    }
 }

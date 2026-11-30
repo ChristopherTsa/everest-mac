@@ -347,6 +347,8 @@ enum Daemon {
         var lastBrightnessRead = Date.distantPast
         var wasOnBrightnessMenu = false
         var lastDialBrightness: Int?
+        // Modules attached and their sides, as last published for the app.
+        var attached: LedLayout.Arrangement?
         // D keys showing the cover of the track Spotify plays.
         var lastNowPlayingPoll = Date.distantPast
         var playing: NowPlaying.Track?
@@ -500,6 +502,15 @@ enum Daemon {
                 }
                 if packet[0] == 0x11 && packet.count > 1 && (packet[1] == 0x14 || packet[1] == 0x00) { lastReply = now }
                 if packet[0] == 0x11, packet.count > 6, packet[1] == 0x14, packet[3] == 0x00 { dockMenu = packet[6] }
+                // A numpad or dock plugged, unplugged or moved to the other
+                // side: tell the app, which draws the board as it is.
+                if packet[0] == 0x11, packet.count > 20, packet[1] == 0x14, packet[3] == 0x00,
+                   let a = DeviceState(raw: packet).arrangement, a != attached {
+                    attached = a
+                    AttachedFile.write(a)
+                    func side(_ on: Bool, _ left: Bool) -> String { on ? (left ? "left" : "right") : "unplugged" }
+                    log("modules: numpad \(side(a.numpadAttached, a.numpadLeft)), dock \(side(a.dockAttached, a.dockLeft))")
+                }
                 // Only in an actual night: at start, `nightApplied` is also
                 // true for a keyboard left dark by an ended night, so that the
                 // next check runs the morning steps.

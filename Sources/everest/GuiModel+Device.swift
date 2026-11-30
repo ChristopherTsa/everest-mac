@@ -70,6 +70,7 @@ extension EverestModel {
             let gmStatus = kb.getGameModeStatus()
             kb.close()
             let mode = state.map { $0.knownDialMenuName ?? "?" } ?? "—"
+            let arrangement = state?.arrangement
             let summary: String = {
                 guard let s = state else { return tr("device.everestMax") }
                 switch (s.mmDockPlugged, s.numpadPlugged) {
@@ -90,6 +91,12 @@ extension EverestModel {
                         self?.persist()
                     }
                     self?.applyLayout()
+                }
+                // Numpad / dock moved to the other side: draw them there.
+                if let arrangement, let self, self.config.lastArrangement != arrangement {
+                    self.config.lastArrangement = arrangement
+                    self.persist()
+                    self.applyLayout()
                 }
                 self?.dialMode = mode
                 if self?.pendingDialSettingsWrite == nil, let dialSet { self?.dialSettings = dialSet }
@@ -112,7 +119,7 @@ extension EverestModel {
     /// Make the drawing and the effects follow the current layout.
     func applyLayout() {
         objectWillChange.send()
-        LedLayout.use(layout)
+        LedLayout.use(layout, arrangement: config.lastArrangement ?? .standard)
     }
 
     /// Force a layout, or nil to follow the keyboard.

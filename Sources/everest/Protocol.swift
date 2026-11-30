@@ -521,6 +521,17 @@ struct DeviceState {
 
     var mmDockPlugged: Bool { body.count > 0 && body[body.startIndex] != 0 }
     var numpadPlugged: Bool { body.count > 16 && body[body.startIndex + 16] != 0 }
+
+    /// The sides the numpad and the dock are attached to (`byNumpadPlug`,
+    /// `byMMDockPlug`: bit 0 right, bit 1 left, as Base Camp reads them).
+    /// A module that is not attached (`00`) is marked so, and not drawn.
+    var arrangement: LedLayout.Arrangement? {
+        guard raw.count >= 33, raw[0] == 0x11, raw[1] == 0x14 else { return nil }
+        func left(_ b: UInt8) -> Bool { b & 0x02 != 0 && b & 0x01 == 0 }
+        return LedLayout.Arrangement(numpadLeft: left(body[body.startIndex + 16]),
+                                     dockLeft: left(body[body.startIndex]),
+                                     numpadAttached: numpadPlugged, dockAttached: mmDockPlugged)
+    }
     /// body[7..9] as little-endian u16.
     var screensaverSeconds: Int {
         guard body.count > 9 else { return 0 }

@@ -28,6 +28,14 @@ enum LedLayout {
 
         var center: CGPoint { CGPoint(x: x + w / 2, y: y + h / 2) }
 
+        /// The same key moved sideways.
+        func shifted(by dx: CGFloat) -> Key {
+            guard dx != 0 else { return self }
+            var k = Key(label: label, top: top, index: index, x: x + dx, y: y, w: w, h: h)
+            k.zone = zone; k.shape = shape; k.special = special
+            return k
+        }
+
         /// Same key with another main legend and no shifted one.
         static func relabelled(_ k: Key, _ label: String) -> Key {
             var n = Key(label: label, top: nil, index: k.index, x: k.x, y: k.y, w: k.w, h: k.h)
@@ -41,19 +49,64 @@ enum LedLayout {
 
     // MARK: Board outline (units)
 
-    /// Main board keys span x 0…18.25, rows 0…6.25.
-    static let numpadOriginX: CGFloat = 19.35
-    static let mainChassis = CGRect(x: -0.42, y: -0.45, width: 19.07, height: 7.1)
-    static let numpadChassis = CGRect(x: 18.95, y: -0.45, width: 4.82, height: 7.1)
-    /// The media dock clips onto the top edge, above F9…Pause.
-    static let dock = CGRect(x: 10.4, y: -1.5, width: 8.2, height: 1.36)
-    static let dialCenter = CGPoint(x: 18.05, y: -0.78)
-    static let dialRadius: CGFloat = 1.02
+    /// Which side the numpad and the media dock are attached to: the
+    /// keyboard reports it (FW_EXTEND_INFO `byNumpadPlug` / `byMMDockPlug`,
+    /// bit 0 right, bit 1 left, as Base Camp reads them), and the drawing and
+    /// the effects follow, like Base Camp's.
+    struct Arrangement: Hashable, Codable {
+        var numpadLeft = false
+        var dockLeft = false
+        /// Unplugged modules are not drawn (nor their keys and side LEDs).
+        var numpadAttached = true
+        var dockAttached = true
+        static let standard = Arrangement()
 
-    /// Drawing bounds of the whole set (chassis + dock + dial).
-    static let bounds = CGRect(x: -0.5, y: -1.9, width: 24.4, height: 8.7)
+        init(numpadLeft: Bool = false, dockLeft: Bool = false, numpadAttached: Bool = true, dockAttached: Bool = true) {
+            self.numpadLeft = numpadLeft
+            self.dockLeft = dockLeft
+            self.numpadAttached = numpadAttached
+            self.dockAttached = dockAttached
+        }
+
+        /// Files written before the attached flags: both attached.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            numpadLeft = try c.decodeIfPresent(Bool.self, forKey: .numpadLeft) ?? false
+            dockLeft = try c.decodeIfPresent(Bool.self, forKey: .dockLeft) ?? false
+            numpadAttached = try c.decodeIfPresent(Bool.self, forKey: .numpadAttached) ?? true
+            dockAttached = try c.decodeIfPresent(Bool.self, forKey: .dockAttached) ?? true
+        }
+    }
+
+    /// Main board keys span x 0…18.25, rows 0…6.25, with the numpad on the
+    /// right (the standard arrangement; `Tables` moves both for others).
+    static let numpadOriginX: CGFloat = 19.35
+    private static let baseMainChassis = CGRect(x: -0.42, y: -0.45, width: 19.07, height: 7.1)
+    private static let baseNumpadChassis = CGRect(x: 18.95, y: -0.45, width: 4.82, height: 7.1)
+    /// The media dock clips onto the top edge, above F9…Pause.
+    private static let baseDock = CGRect(x: 10.4, y: -1.5, width: 8.2, height: 1.36)
+    private static let baseDialCenter = CGPoint(x: 18.05, y: -0.78)
+    static let dialRadius: CGFloat = 1.02
+    /// The main board's shift with the numpad on its left: the numpad's
+    /// width, and the same gap as on the right.
+    private static let mainShiftForLeftNumpad: CGFloat =
+        baseNumpadChassis.width + (baseNumpadChassis.minX - baseMainChassis.maxX)
+
+    static var arrangement: Arrangement { tables.arrangement }
+    static var mainChassis: CGRect { tables.mainChassis }
+    static var numpadChassis: CGRect { tables.numpadChassis }
+    static var dock: CGRect { tables.dock }
+    static var dialCenter: CGPoint { tables.dialCenter }
+    /// Side LEDs of a module that is not attached.
+    static var hiddenSideLeds: Set<Int> { tables.hiddenSideLeds }
+
+    /// Drawing bounds of the whole set (chassis + dock + dial), with a small
+    /// margin: with the numpad on the left the dial ends further right.
+    static var bounds: CGRect { tables.bounds }
     /// Bounds of the key field only — what effect coordinates are normalised to.
-    static let keyField = CGRect(x: 0, y: 0, width: 23.35, height: 6.25)
+    /// The keys of the current arrangement span it (the numpad unplugged:
+    /// the main board only), so effects run over keys that are there.
+    static var keyField: CGRect { tables.keyField }
     /// Width / height of the key field, for effects that need real distances.
     static var aspect: Double { Double(keyField.width / keyField.height) }
 
@@ -224,7 +277,9 @@ enum LedLayout {
     static let numpadRing: [Int] = numpadTop + numpadRight + numpadBottom.reversed() + numpadLeft.reversed()
 
     /// Where each side LED sits, in key units, just outside the chassis edge.
-    static let sidePoints: [CGPoint] = {
+    static var sidePoints: [CGPoint] { tables.sidePoints }
+
+    private static func sidePoints(main m: CGRect, numpad n: CGRect) -> [CGPoint] {
         var pts = [CGPoint](repeating: .zero, count: sideLedCount)
         func spread(_ leds: [Int], from a: CGPoint, to b: CGPoint) {
             for (i, led) in leds.enumerated() {
@@ -232,7 +287,6 @@ enum LedLayout {
                 pts[led] = CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
             }
         }
-        let m = mainChassis, n = numpadChassis
         spread(mainTop, from: CGPoint(x: m.minX, y: m.minY), to: CGPoint(x: m.maxX, y: m.minY))
         spread(mainBottom, from: CGPoint(x: m.minX, y: m.maxY), to: CGPoint(x: m.maxX, y: m.maxY))
         spread(mainLeft, from: CGPoint(x: m.minX, y: m.minY), to: CGPoint(x: m.minX, y: m.maxY))
@@ -242,13 +296,23 @@ enum LedLayout {
         spread(numpadLeft, from: CGPoint(x: n.minX, y: n.minY), to: CGPoint(x: n.minX, y: n.maxY))
         spread(numpadRight, from: CGPoint(x: n.maxX, y: n.minY), to: CGPoint(x: n.maxX, y: n.maxY))
         return pts
-    }()
+    }
 
     // MARK: Derived tables
 
-    /// Everything computed from the keys of one layout.
+    /// Everything computed from the keys of one layout and arrangement.
     final class Tables {
         let layout: KeyboardLayout
+        let arrangement: Arrangement
+        let mainChassis: CGRect
+        let numpadChassis: CGRect
+        let dock: CGRect
+        let dialCenter: CGPoint
+        let bounds: CGRect
+        let keyField: CGRect
+        let hiddenSideLeds: Set<Int>
+        let sidePoints: [CGPoint]
+        let sidePositions: [(x: Double, y: Double)]
         let keys: [Key]
         let keyPositions: [Int: (x: Double, y: Double)]
         let positionTable: [(x: Double, y: Double)?]
@@ -256,15 +320,52 @@ enum LedLayout {
         let sideNeighbours: [[Int]]
         let columns: [[Int]]
 
-        init(_ layout: KeyboardLayout) {
+        init(_ layout: KeyboardLayout, _ arrangement: Arrangement = .standard) {
             self.layout = layout
+            self.arrangement = arrangement
+            // Numpad on the left: it moves to x 0 and the main board right.
+            let padLeft = arrangement.numpadAttached && arrangement.numpadLeft
+            let mainDX = padLeft ? LedLayout.mainShiftForLeftNumpad : 0
+            let padDX = padLeft ? -LedLayout.numpadOriginX : 0
+            let main = LedLayout.baseMainChassis.offsetBy(dx: mainDX, dy: 0)
+            mainChassis = main
+            numpadChassis = arrangement.numpadAttached ? LedLayout.baseNumpadChassis.offsetBy(dx: padDX, dy: 0) : .null
+            // The dock on the left: the same module, above the main board's
+            // left end instead of its right one.
+            let base = LedLayout.baseDock
+            let dockX = arrangement.dockLeft
+                ? LedLayout.baseMainChassis.minX + LedLayout.baseMainChassis.maxX - base.maxX
+                : base.minX
+            dock = CGRect(x: dockX + mainDX, y: base.minY, width: base.width, height: base.height)
+            dialCenter = CGPoint(x: dock.minX + (LedLayout.baseDialCenter.x - base.minX), y: LedLayout.baseDialCenter.y)
+            let r = LedLayout.dialRadius
+            var all = main.union(numpadChassis)
+            if arrangement.dockAttached {
+                all = all.union(dock).union(CGRect(x: dialCenter.x - r, y: dialCenter.y - r, width: 2 * r, height: 2 * r))
+            }
+            // Room around the chassis for the side-strip underglow and drop shadow
+            // so the canvas does not clip them into a hard edge.
+            bounds = all.insetBy(dx: -0.35, dy: -0.45)
+            hiddenSideLeds = arrangement.numpadAttached ? []
+                : Set(LedLayout.numpadTop + LedLayout.numpadBottom + LedLayout.numpadLeft + LedLayout.numpadRight)
+            let points = LedLayout.sidePoints(main: main,
+                                              numpad: arrangement.numpadAttached ? numpadChassis : LedLayout.baseNumpadChassis)
+            sidePoints = points
             let keys = LedLayout.buildKeys(layout)
+                .filter { $0.zone == .main || arrangement.numpadAttached }
+                .map { $0.shifted(by: $0.zone == .main ? mainDX : padDX) }
             self.keys = keys
+            // What the keys span: 0…23.35 × 0…6.25 with the numpad attached.
+            let field = keys.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) }
+                .reduce(CGRect.null) { $0.union($1) }
+            let span = CGRect(x: field.minX, y: 0, width: field.width, height: max(field.maxY, 6.25))
+            keyField = span
+            sidePositions = points.map { LedLayout.normalise($0, in: span) }
 
             var pos: [Int: (x: Double, y: Double)] = [:]
             for key in keys {
                 guard let idx = key.index else { continue }
-                pos[idx] = LedLayout.normalise(key.center)
+                pos[idx] = LedLayout.normalise(key.center, in: span)
             }
             keyPositions = pos
             var table = [(x: Double, y: Double)?](repeating: nil, count: LedLayout.mainLedCount)
@@ -272,7 +373,7 @@ enum LedLayout {
             positionTable = table
             usedIndices = (0..<LedLayout.mainLedCount).filter { table[$0] != nil }
 
-            sideNeighbours = LedLayout.sidePoints.map { p in
+            sideNeighbours = points.map { p in
                 keys.compactMap { k -> (Int, CGFloat)? in
                     guard let i = k.index else { return nil }
                     let c = k.center
@@ -303,15 +404,21 @@ enum LedLayout {
 
     /// The layout in use. Switching replaces the whole table set at once, so
     /// the renderer threads always see a consistent one.
+    private struct TablesKey: Hashable {
+        let layout: KeyboardLayout
+        let arrangement: Arrangement
+    }
     private static var tables = Tables(.uk)
-    private static var cache: [KeyboardLayout: Tables] = [.uk: tables]
+    private static var cache: [TablesKey: Tables] = [TablesKey(layout: .uk, arrangement: .standard): tables]
 
     static var layout: KeyboardLayout { tables.layout }
 
-    static func use(_ layout: KeyboardLayout) {
-        guard layout != tables.layout else { return }
-        let t = cache[layout] ?? Tables(layout)
-        cache[layout] = t
+    /// `arrangement`: nil keeps the current one.
+    static func use(_ layout: KeyboardLayout, arrangement: Arrangement? = nil) {
+        let key = TablesKey(layout: layout, arrangement: arrangement ?? tables.arrangement)
+        guard key.layout != tables.layout || key.arrangement != tables.arrangement else { return }
+        let t = cache[key] ?? Tables(key.layout, key.arrangement)
+        cache[key] = t
         tables = t
     }
 
@@ -323,9 +430,11 @@ enum LedLayout {
     static var columns: [[Int]] { tables.columns }
 
     /// Normalised position of each side LED (may fall slightly outside 0…1).
-    static let sidePositions: [(x: Double, y: Double)] = sidePoints.map { normalise($0) }
+    static var sidePositions: [(x: Double, y: Double)] { tables.sidePositions }
 
-    static func normalise(_ p: CGPoint) -> (x: Double, y: Double) {
-        (Double((p.x - keyField.minX) / keyField.width), Double((p.y - keyField.minY) / keyField.height))
+    static func normalise(_ p: CGPoint) -> (x: Double, y: Double) { normalise(p, in: keyField) }
+
+    static func normalise(_ p: CGPoint, in field: CGRect) -> (x: Double, y: Double) {
+        (Double((p.x - field.minX) / field.width), Double((p.y - field.minY) / field.height))
     }
 }

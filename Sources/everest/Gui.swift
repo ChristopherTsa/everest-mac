@@ -730,23 +730,33 @@ extension Gui {
     @MainActor
     static func layoutSheet(to path: String) {
         let layouts: [KeyboardLayout] = [.us, .uk, .french, .german, .spanish, .nordic, .hebrew]
-        // One render per layout: the canvas reads the active layout when it
+        typealias A = LedLayout.Arrangement
+        // Every layout as standard, then the numpad and dock on other sides.
+        let boards: [(String, KeyboardLayout, A)] = layouts.map { ($0.title, $0, A.standard) } + [
+            ("Nordic — numpad left", .nordic, A(numpadLeft: true, dockLeft: false)),
+            ("Nordic — dock left", .nordic, A(numpadLeft: false, dockLeft: true)),
+            ("Nordic — numpad and dock left", .nordic, A(numpadLeft: true, dockLeft: true)),
+            ("Nordic — numpad unplugged", .nordic, A(numpadAttached: false)),
+            ("Nordic — dock unplugged", .nordic, A(dockAttached: false)),
+        ]
+        // One render per board: the canvas reads the active layout when it
         // draws, so each has to be rendered before the next one is selected.
-        var images: [(KeyboardLayout, NSImage)] = []
-        for l in layouts {
-            LedLayout.use(l)
+        var images: [(String, NSImage)] = []
+        for (title, l, arrangement) in boards {
+            LedLayout.use(l, arrangement: arrangement)
             let board = KeyboardCanvas(main: (0..<LedLayout.mainLedCount).map { _ in RGB(r: 0, g: 160, b: 255) },
                                        side: [RGB](repeating: RGB(r: 0, g: 120, b: 255), count: LedLayout.sideLedCount))
                 .frame(width: 1180, height: 250)
                 .background(Color(hex: 0x111216))
             let r = ImageRenderer(content: board)
             r.scale = 1
-            if let img = r.nsImage { images.append((l, img)) }
+            if let img = r.nsImage { images.append((title, img)) }
         }
+        LedLayout.use(.uk, arrangement: .standard)
         let sheet = VStack(spacing: 6) {
             ForEach(Array(images.enumerated()), id: \.offset) { _, item in
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(item.0.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                    Text(item.0).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
                     Image(nsImage: item.1)
                 }
             }

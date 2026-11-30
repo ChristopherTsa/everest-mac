@@ -161,7 +161,7 @@ final class EverestModel: ObservableObject {
         config = cfg
         L10n.use(cfg.language.flatMap(Language.init(rawValue:)))
         status = tr("status.ready")
-        LedLayout.use(cfg.layoutOverride ?? cfg.lastLayout ?? .us)
+        LedLayout.use(cfg.layoutOverride ?? cfg.lastLayout ?? .us, arrangement: cfg.lastArrangement ?? .standard)
         let lighting = cfg.lighting ?? LightingConfig()
         source = lighting.source
         firmwareLighting = lighting.firmware
@@ -181,6 +181,8 @@ final class EverestModel: ObservableObject {
     // cannot live in an extension).
     var profileTimer: Timer?
     var followTimer: Timer?
+    /// Date of the daemon's `AttachedFile` last followed.
+    var attachedStamp: Date?
     private var lastDaemonProfile: Int?
     let switcher = AutoSwitcher()
     var unreadableStreak = 0
@@ -317,9 +319,22 @@ final class EverestModel: ObservableObject {
     /// With the daemon running, follow the profile it reports (dial menu,
     /// app switching) within a quarter of a second.
     func followDaemonProfile() {
+        followAttachedModules()
         guard daemonRunning, let p = ActiveProfileFile.read(), p != lastDaemonProfile else { return }
         lastDaemonProfile = p
         follow(profile: p)
+    }
+
+    /// The daemon saw a numpad or dock plugged, unplugged or moved
+    /// (`AttachedFile`): draw the board that way, and refresh the summary.
+    private func followAttachedModules() {
+        guard daemonRunning, let stamp = AttachedFile.stamp, stamp != attachedStamp else { return }
+        attachedStamp = stamp
+        guard let a = AttachedFile.read(), a != config.lastArrangement else { return }
+        config.lastArrangement = a
+        persist()
+        applyLayout()
+        refreshDevice()
     }
 
     private func follow(profile p: Int) {

@@ -84,7 +84,8 @@ struct KeyboardCanvas<Dial: View>: View {
         // 1. Underglow from the side strips, spilling onto the desk.
         ctx.drawLayer { layer in
             layer.addFilter(.blur(radius: s * 0.7))
-            for (led, pt) in LedLayout.sidePoints.enumerated() where led < side.count {
+            let hidden = LedLayout.hiddenSideLeds
+            for (led, pt) in LedLayout.sidePoints.enumerated() where led < side.count && !hidden.contains(led) {
                 let c = side[led]
                 guard c.luminance > 0.02 else { continue }
                 let center = tf.p(pt.x, pt.y)
@@ -96,7 +97,7 @@ struct KeyboardCanvas<Dial: View>: View {
         }
 
         // 2. Chassis.
-        for rect in [LedLayout.mainChassis, LedLayout.numpadChassis] {
+        for rect in [LedLayout.mainChassis, LedLayout.numpadChassis] where !rect.isNull {
             drawChassis(&ctx, tf.r(rect), s)
         }
 
@@ -121,8 +122,8 @@ struct KeyboardCanvas<Dial: View>: View {
             }
         }
 
-        // 5. Media dock + dial on top.
-        drawDock(&ctx, tf)
+        // 5. Media dock + dial on top, when it is attached.
+        if LedLayout.arrangement.dockAttached { drawDock(&ctx, tf) }
     }
 
     private func drawChassis(_ ctx: inout GraphicsContext, _ rect: CGRect, _ s: CGFloat) {
