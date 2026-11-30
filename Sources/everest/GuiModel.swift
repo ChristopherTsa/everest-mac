@@ -186,6 +186,7 @@ final class EverestModel: ObservableObject {
     /// Restarts of the daemon in a row, for the back-off.
     var daemonRestarts = 0
     @Published var keyUpload: KeyUpload?
+    @Published var dialUploading = false
     var quitting = false
     private var checkingAccessibility = false
     private var lastAccessibilityCheck = Date.distantPast
@@ -219,7 +220,9 @@ final class EverestModel: ObservableObject {
         if config.daemonEnabled { startDaemon() }
         // A profile on a Mac-rendered effect plays it from launch, not only
         // after a profile change.
-        if source == .mac, !NightMode.active, !Self.snapshotMode { startPlayer() }
+        if source == .mac, !Self.snapshotMode {
+            if NightMode.active { playerPausedForNight = true } else { startPlayer() }
+        }
         profileTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.pollProfile() }
         }
@@ -324,7 +327,7 @@ final class EverestModel: ObservableObject {
         report(tr("status.profileFromKeyboard", activeProfile?.title ?? "\(p)"))
         // Frames the Mac effect sent after the dial switched would leave the
         // keyboard in custom mode: put the new profile's own effect back.
-        if leavingMac, let i = config.profileIndex(p), config.profiles[i].lighting?.source != .mac {
+        if !NightMode.active, leavingMac, let i = config.profileIndex(p), config.profiles[i].lighting?.source != .mac {
             let profile = config.profiles[i]
             device.async {
                 LedPlayer.waitForStopped()
@@ -358,7 +361,7 @@ final class EverestModel: ObservableObject {
         followNightMode()
         // Stay off the channel during a picture upload — ours, or one started
         // from the command line (it leaves the FlashBusy marker).
-        guard keyUpload == nil, !FlashBusy.active else { return }
+        guard !keysBusy, !FlashBusy.active else { return }
         let daemonFollows = daemonRunning
         let streaming = player != nil
         device.async { [weak self] in
@@ -392,7 +395,7 @@ final class EverestModel: ObservableObject {
             let known = daemonFollows ? nil : kb.knownProfile().map(Int.init)
             // The dial can change from its own menu, from the daemon (at its
             // start, on a profile switch) or from night mode: follow it.
-            let mode = kb.state().map { $0.mainMode?.rawValue ?? "?" }
+            let mode = kb.state().map { $0.knownDialMenuName ?? "?" }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.update(\.connected, true)

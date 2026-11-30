@@ -765,12 +765,12 @@ final class FrameStream {
             _ = kb.transport.read(timeout: 0.03)
         }
         sent = ok ? packets : []   // resend everything after a failure
-        if !bound {
-            bound = true
+        if ok, !bound {
             // Colours first, then bind every key to the static slot (§5.11.5).
             for chunk in 0..<3 {
                 kb.send(Proto.packet([0x14, 0xA0, UInt8(chunk), 0x01]), wait: 0.1)
             }
+            bound = true
         }
         return ok
     }

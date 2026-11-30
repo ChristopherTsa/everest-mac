@@ -15,7 +15,7 @@ extension EverestModel {
         // (the app then follows the keyboard); doing both sent every switch
         // twice. Without a keyboard the app does it, and the DisplayPad
         // follows the saved selection. Never in the middle of an upload.
-        guard !daemonRunning || !connected, keyUpload == nil else { return }
+        guard !daemonRunning || !connected, !keysBusy else { return }
         if let target = switcher.update(frontApp: bundleID, current: config.selectedProfile, config: config) {
             switchProfile(to: target, byFrontApp: true)
         }
@@ -23,7 +23,7 @@ extension EverestModel {
 
     /// Show a profile in the app (lighting state, buttons) without touching
     /// the keyboard.
-    func load(profile id: Int) {
+    func load(profile id: Int, startMacPlayer: Bool = true) {
         pendingSave?.cancel()
         // An effect edit sent within 350 ms would otherwise go to the new
         // profile.
@@ -37,7 +37,9 @@ extension EverestModel {
         effect = lighting.mac
         painting = false
         persist()
-        if config.lighting?.source == .mac { startPlayer() }
+        if startMacPlayer, config.lighting?.source == .mac {
+            if NightMode.active { playerPausedForNight = true } else { startPlayer() }
+        }
     }
 
     func switchProfile(to id: Int, byFrontApp: Bool = false) {
@@ -45,7 +47,7 @@ extension EverestModel {
         // Leaving a Mac-rendered effect: the keyboard is in custom (frame by
         // frame) mode; the slot switch alone can leave the last frames up.
         let leavingMac = source == .mac
-        load(profile: id)
+        load(profile: id, startMacPlayer: false)
         let p = config.profiles[i]
         if let raw = p.dialMode { config.mainDisplayMode = raw }
         // The daemon neutralises the key actions when it sees the new profile.
@@ -53,6 +55,8 @@ extension EverestModel {
         // New profiles are set up by the daemon alone when it runs (two
         // processes at once wiped the keyboard); without it, here.
         let prepare = !daemonRunning
+        let night = NightMode.active
+        let digital = config.clockStyle == "digital"
         let cfg = config
         device.async { [weak self] in
             LedPlayer.waitForStopped()
@@ -60,12 +64,20 @@ extension EverestModel {
             defer { kb.close() }
             kb.wake()
             if prepare { ProfileSwitch.prepareProfiles(cfg, keyboard: kb) { _ in } }
-            ProfileSwitch.activate(p, keyboard: kb)
-            if leavingMac, p.lighting?.source != .mac { ProfileSwitch.relight(p, keyboard: kb) }
+            ProfileSwitch.activate(p, keyboard: kb, night: night, digitalClock: digital)
+            if !night, leavingMac, p.lighting?.source != .mac { ProfileSwitch.relight(p, keyboard: kb) }
             if neutralise { kb.neutraliseKeyActions() }
             DispatchQueue.main.async {
-                self?.report(tr(byFrontApp ? "status.profileActivatedFrontApp" : "status.profileActivated", p.title))
-                self?.refreshDevice()
+                guard let self else { return }
+                if self.config.selectedProfile == id, p.lighting?.source == .mac {
+                    if NightMode.active {
+                        self.playerPausedForNight = true
+                    } else {
+                        self.startPlayer()
+                    }
+                }
+                self.report(tr(byFrontApp ? "status.profileActivatedFrontApp" : "status.profileActivated", p.title))
+                self.refreshDevice()
             }
         }
     }

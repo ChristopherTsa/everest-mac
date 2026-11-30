@@ -6,7 +6,7 @@ extension EverestModel {
     // MARK: - Device access
 
     /// Run a short device session on the serial device queue.
-    func runDevice(_ label: String, _ body: @escaping (Keyboard) -> String?) {
+    func runDevice(_ label: String, _ body: @escaping (Keyboard) -> String?, onSuccess: (() -> Void)? = nil) {
         report("\(label)…")
         device.async { [weak self] in
             guard let kb = try? Keyboard() else {
@@ -20,6 +20,7 @@ extension EverestModel {
             kb.wake()
             let message = body(kb)
             DispatchQueue.main.async {
+                onSuccess?()
                 if let message { self?.report(message) }
                 self?.refreshDevice()
             }
@@ -56,7 +57,7 @@ extension EverestModel {
             let layoutCode = kb.layoutCode
             let state = kb.state()
             kb.close()
-            let mode = state.map { $0.mainMode?.rawValue ?? "?" } ?? "—"
+            let mode = state.map { $0.knownDialMenuName ?? "?" } ?? "—"
             let summary: String = {
                 guard let s = state else { return tr("device.everestMax") }
                 switch (s.mmDockPlugged, s.numpadPlugged) {

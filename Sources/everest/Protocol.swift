@@ -94,18 +94,23 @@ enum Proto {
             case .apm: return 0xE1
             }
         }
+
+        func menuByte(digitalClock: Bool) -> UInt8 {
+            if self == .clock && digitalClock { return 0x21 }
+            return menuByte
+        }
     }
 
     /// Full mode-switch packet (11 14 with the write flag and the device's own
     /// bytes echoed back — the firmware rejects foreign values there).
-    static func modeSwitch(deviceBytes: [UInt8], mode: MainMode) -> [UInt8] {
+    static func modeSwitch(deviceBytes: [UInt8], mode: MainMode, digitalClock: Bool = false) -> [UInt8] {
         var p = [UInt8](repeating: 0, count: packetSize)
         p[0] = 0x11; p[1] = 0x14
         p[3] = 0x01; p[4] = 0x02; p[5] = 0xFF
         let db = deviceBytes.count == 3 ? deviceBytes : [0xF3, 0xCC, 0x23]
         p[7] = db[0]; p[8] = db[1]; p[9] = db[2]
         // Low bit: the screensaver (the Mountain logo after 30 s), off.
-        p[10] = mode.menuByte & ~screensaverBit
+        p[10] = mode.menuByte(digitalClock: digitalClock) & ~screensaverBit
         p[11] = 0x1E; p[13] = 0x1E; p[15] = 0x01
         p[16] = 0x12; p[17] = 0x13; p[18] = 0x14; p[19] = 0x15
         p[20] = 0x02; p[22] = 0x32
@@ -152,9 +157,9 @@ enum Proto {
     /// The dial switched to `mode` on top of what the keyboard reported:
     /// the display nibble changes, the screensaver bit goes off, the
     /// turn-off bit and every other byte stay.
-    static func modeWrite(from settings: [UInt8], mode: MainMode) -> [UInt8]? {
+    static func modeWrite(from settings: [UInt8], mode: MainMode, digitalClock: Bool = false) -> [UInt8]? {
         settingsWrite(from: settings) { p in
-            p[10] = (mode.menuByte & 0xF0) | (p[10] & 0x0F & ~screensaverBit)
+            p[10] = (mode.menuByte(digitalClock: digitalClock) & 0xF0) | (p[10] & 0x0F & ~screensaverBit)
         }
     }
 
@@ -171,12 +176,28 @@ enum Proto {
     /// not work as a template: its bytes 4 and 20 say what is attached
     /// (`01`), where a write needs `02`, and the keyboard ignores it. A
     /// settings write, not a picture or sector write; no SaveFlash follows it.
-    static func displayBrightness(from settings: [UInt8], byte: UInt8) -> [UInt8]? {
+    static func displayBrightness(from settings: [UInt8], bytes: [UInt8]) -> [UInt8]? {
         // Any dial mode: the write keeps byte 10 as read, so the stopwatch,
         // timer or brightness screens (no MainMode case) work too.
-        guard settings.count >= 33, settings[0] == 0x11, settings[1] == 0x14 else { return nil }
+        guard bytes.count == 10 else { return nil }
         return settingsWrite(from: settings) { p in
-            for i in 23...32 { p[i] = byte }
+            for i in 0..<10 { p[23 + i] = bytes[i] }
+        }
+    }
+
+    static func displayBrightness(from settings: [UInt8], byte: UInt8) -> [UInt8]? {
+        displayBrightness(from: settings, bytes: [UInt8](repeating: byte, count: 10))
+    }
+
+    /// Ten `exBrightness` bytes (23–32): five `(dial, numpad)` pairs for
+    /// hardware profiles 1–5.
+    static func displayBrightnessBytes(for cfg: Config) -> [UInt8] {
+        (1...5).flatMap { id -> [UInt8] in
+            guard let i = cfg.profileIndex(id) else {
+                return [displaysFollowLighting, displaysFollowLighting]
+            }
+            let p = cfg.profiles[i]
+            return [p.dialDisplayByte, p.numpadDisplayByte]
         }
     }
 
@@ -368,6 +389,18 @@ struct DeviceState {
     var mainMode: Proto.MainMode? {
         if modeByte & 0xF0 == 0x20 { return .clock }
         return Proto.MainMode.allCases.first { $0.menuByte & 0xF0 == modeByte & 0xF0 }
+    }
+
+    /// Name for any known dial menu nibble, including menus without a
+    /// `MainMode` selector case (`stopwatch`, `timer`, `brightness`).
+    var knownDialMenuName: String? {
+        if let m = mainMode { return m.rawValue }
+        switch modeByte & 0xF0 {
+        case 0x30: return "stopwatch"
+        case 0x40: return "timer"
+        case 0x80: return "brightness"
+        default: return nil
+        }
     }
     /// What the dial's Profile menu lists (bytes 15–19).
     var dockProfiles: [UInt8] { raw.count > 19 ? Array(raw[Proto.dockProfilesRange]) : [] }

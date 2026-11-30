@@ -126,10 +126,10 @@ final class Keyboard {
     /// Switch the dial on top of the settings the keyboard reports (profile
     /// list, timers, brightness kept); the fixed template only when the
     /// keyboard does not answer `11 14`.
-    func setMainMode(_ mode: Proto.MainMode) {
+    func setMainMode(_ mode: Proto.MainMode, digitalClock: Bool = false) {
         let current = state()
-        let packet = current.flatMap { Proto.modeWrite(from: $0.raw, mode: mode) }
-            ?? Proto.modeSwitch(deviceBytes: current?.deviceBytes ?? [0xF3, 0xCC, 0x23], mode: mode)
+        let packet = current.flatMap { Proto.modeWrite(from: $0.raw, mode: mode, digitalClock: digitalClock) }
+            ?? Proto.modeSwitch(deviceBytes: current?.deviceBytes ?? [0xF3, 0xCC, 0x23], mode: mode, digitalClock: digitalClock)
         send(packet)   // SetExtendInfo: up to 2.8 s, as SDKDLL
     }
 
@@ -150,14 +150,13 @@ final class Keyboard {
         return state()?.dockProfiles
     }
 
-    /// Dial and D1–D4 screens dark (`off`) or back to following the
-    /// lighting: the settings write, then the block read back until the
-    /// keyboard reports the new bytes. Returns whether it did.
+    /// Write all ten `exBrightness` bytes (`11 14` bytes 23–32) and read back
+    /// until the keyboard reports them. Returns whether they matched.
     @discardableResult
-    func setDisplays(off: Bool) -> Bool {
-        let byte = off ? Proto.displaysOff : Proto.displaysFollowLighting
-        guard let raw = state()?.raw, let p = Proto.displayBrightness(from: raw, byte: byte) else { return false }
-        if Proto.displayBytes(raw) == byte { return true }
+    func setDisplayBytes(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count == 10, let raw = state()?.raw,
+              let p = Proto.displayBrightness(from: raw, bytes: bytes) else { return false }
+        if raw.count >= 33, Array(raw[23...32]) == bytes { return true }
         try? transport.write(p)
         // Base Camp gives SetExtendInfo up to 2.8 s; a command sent while
         // the keyboard is still applying it is dropped (a lost read here is
@@ -165,9 +164,18 @@ final class Keyboard {
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline {
             Thread.sleep(forTimeInterval: 0.3)
-            if let s = state(), Proto.displayBytes(s.raw) == byte { return true }
+            if let s = state(), s.raw.count >= 33, Array(s.raw[23...32]) == bytes { return true }
         }
         return false
+    }
+
+    /// Dial and D1–D4 screens dark (`off`) or back to following the
+    /// lighting: the settings write, then the block read back until the
+    /// keyboard reports the new bytes. Returns whether it did.
+    @discardableResult
+    func setDisplays(off: Bool) -> Bool {
+        let byte = off ? Proto.displaysOff : Proto.displaysFollowLighting
+        return setDisplayBytes([UInt8](repeating: byte, count: 10))
     }
 
     /// Set one profile's `(dial, numpad)` display brightness bytes in `11 14`

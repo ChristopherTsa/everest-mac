@@ -58,14 +58,12 @@ struct DisplaysPage: View {
                                 HStack(spacing: 10) {
                                     Segmented(items: [.init(value: "analog", title: tr("clock.analog"), icon: "clock"),
                                                       .init(value: "digital", title: tr("clock.digital"), icon: "textformat.123")],
-                                              selection: $model.config.clockStyle, tint: tint)
+                                              selection: Binding(get: { model.config.clockStyle },
+                                                                 set: { model.setClock(style: $0) }), tint: tint)
                                     Segmented(items: [.init(value: "24h", title: "24 h"), .init(value: "12h", title: "12 h")],
-                                              selection: $model.config.clockFormat, tint: tint)
+                                              selection: Binding(get: { model.config.clockFormat },
+                                                                 set: { model.setClock(format: $0) }), tint: tint)
                                     Spacer()
-                                    Button { model.syncClock() } label: {
-                                        Label(tr("clock.sync"), systemImage: "arrow.triangle.2.circlepath")
-                                    }
-                                    .buttonStyle(.primary(tint))
                                 }
                             }
                         }
@@ -76,8 +74,10 @@ struct DisplaysPage: View {
                                 HStack(spacing: 10) {
                                     Button { pickingDial = true } label: { Label(tr("displays.chooseImage"), systemImage: "photo") }
                                         .buttonStyle(.primary(tint))
+                                        .disabled(model.keysBusy)
                                     Button { model.restoreFactoryDialLogo() } label: { Label(tr("displays.factoryLogo"), systemImage: "arrow.uturn.backward") }
                                         .buttonStyle(.secondary)
+                                        .disabled(model.keysBusy)
                                 }
                                 Caption(tr("displays.imageCropped"), icon: "crop")
                             }

@@ -110,9 +110,20 @@ struct ProfileConfig: Codable, Identifiable {
     var pad: [ButtonConfig]?
     /// D1–D4 do nothing on this profile (presses ignored by the daemon).
     var dKeysOff: Bool?
-    /// D1–D4 screens dark on this profile (numpad display brightness fixed
-    /// at 0 % in the keyboard's per-profile settings, `11 14` bytes 23–32).
+    /// D1–D4 screens dark on this profile (legacy boolean kept for existing
+    /// config.json files; `dScreensBrightness` takes precedence when set).
     var dScreensOff: Bool?
+    /// Per-profile dial screen brightness (`nil` = follow keyboard lighting;
+    /// `0`/`25`/`50`/`75`/`100` = fixed percent).
+    var dialBrightness: Int?
+    /// Per-profile D1–D4 screen brightness (`nil` = follow keyboard lighting;
+    /// `0`/`25`/`50`/`75`/`100` = fixed percent).
+    var dScreensBrightness: Int?
+
+    var effectiveDScreensBrightness: Int? { dScreensBrightness ?? (dScreensOff == true ? 0 : nil) }
+    var dialDisplayByte: UInt8 { Proto.displayBrightnessByte(percent: dialBrightness) }
+    var numpadDisplayByte: UInt8 { Proto.displayBrightnessByte(percent: effectiveDScreensBrightness) }
+    var areDScreensOff: Bool { numpadDisplayByte == Proto.displaysOff }
     var title: String { L10n.displayName(name) }
     var padButtons: [ButtonConfig] {
         get {

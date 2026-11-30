@@ -88,6 +88,16 @@ final class Transport {
         IOHIDDeviceScheduleWithRunLoop(dev, runLoop!, CFRunLoopMode.defaultMode.rawValue)
     }
 
+    /// Input Monitoring for this process, which opening a keyboard's own
+    /// interface needs: "granted", "denied" or "unknown" (never asked).
+    static var inputMonitoring: String {
+        switch IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) {
+        case kIOHIDAccessTypeGranted: return "granted"
+        case kIOHIDAccessTypeDenied: return "denied"
+        default: return "unknown"
+        }
+    }
+
     /// USB location of the opened device, to reach its other interfaces.
     var locationID: Int? {
         device.flatMap { IOHIDDeviceGetProperty($0, kIOHIDLocationIDKey as CFString) as? Int }

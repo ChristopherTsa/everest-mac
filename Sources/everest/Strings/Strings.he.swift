@@ -45,7 +45,6 @@ extension L10n {
         // MARK: clock
         "clock.analog": "אנלוגי",
         "clock.digital": "דיגיטלי",
-        "clock.sync": "סנכרון",
 
         // MARK: colormode
         "colormode.dual": "שני צבעים",

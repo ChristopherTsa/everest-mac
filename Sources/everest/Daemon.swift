@@ -1,49 +1,130 @@
+import CoreGraphics
 import Foundation
 
 /// Key presses on the Everest in the last minute, for the dial's APM screen
 /// (Base Camp: the key events of the last minute, `SetPCInfo(5, n)`). Reads
 /// the keyboard's own HID interface, which needs Input Monitoring; without
-/// it the counter stays at 0.
+/// it the counter stays at 0. When another program holds that interface
+/// (Karabiner-Elements does, to remap keys), key presses are counted from
+/// macOS's key events instead, the Mac's other keyboards included.
 enum KeyRate {
     private static let lock = NSLock()
     private static var presses: [Date] = []
-    private static var started = false
+    private static var generation: UInt64 = 0
+    private static var active = false
 
     static func start(log: @escaping (String) -> Void) {
-        lock.lock(); defer { lock.unlock() }
-        guard !started else { return }
-        started = true
+        let gen: UInt64? = lock.withLock {
+            guard !active else { return nil }
+            active = true
+            generation &+= 1
+            return generation
+        }
+        guard let gen else { return }
         let thread = Thread {
-            guard let t = try? Transport(usagePage: 0x01, usage: 0x06) else {
-                log("APM: no access to the keyboard's key reports (Input Monitoring), counter off")
+            defer {
+                lock.withLock {
+                    if generation == gen { active = false }
+                }
+            }
+            let t: Transport
+            do {
+                t = try Transport(usagePage: 0x01, usage: 0x06)
+            } catch {
+                // Which of the three: refused, never asked, or allowed but
+                // the interface would not open.
+                switch Transport.inputMonitoring {
+                case "denied":
+                    log("APM: Input Monitoring is off for Everest (System Settings › Privacy & Security › Input Monitoring; a ticked entry from an older build counts as off: remove it and add Everest again), counter off")
+                case "unknown":
+                    log("APM: Everest has not been given Input Monitoring yet (System Settings › Privacy & Security › Input Monitoring), counter off")
+                default:
+                    if case TransportError.openFailed(let code) = error, code == kIOReturnExclusiveAccessCode {
+                        log("APM: another program holds the keyboard (Karabiner-Elements?): counting key presses from macOS's key events")
+                        countFromEvents(while: { lock.withLock { generation == gen } }, log: log)
+                    } else {
+                        log("APM: Input Monitoring is on, but the keyboard's key reports did not open (\(error)), counter off")
+                    }
+                }
                 return
             }
+            defer { t.close() }
             var held = Set<UInt8>()
-            while true { autoreleasepool {
-                guard let r = t.read(timeout: 1) else { return }
-                // Boot report: modifiers, reserved, six key codes (with or
-                // without a report id in front).
-                let body = r.count >= 9 && r[0] == 0x01 ? Array(r.dropFirst()) : r
-                let keys = Set(body.dropFirst(2).prefix(6).filter { $0 > 3 })
-                let new = keys.subtracting(held).count
-                held = keys
-                guard new > 0 else { return }
-                let now = Date()
-                lock.lock()
-                presses.append(contentsOf: repeatElement(now, count: new))
-                presses.removeAll { now.timeIntervalSince($0) > 60 }
-                lock.unlock()
-            } }
+            while lock.withLock({ generation == gen }) {
+                autoreleasepool {
+                    guard let r = t.read(timeout: 0.5) else { return }
+                    // Boot report: modifiers, reserved, six key codes (with or
+                    // without a report id in front).
+                    let body = r.count >= 9 && r[0] == 0x01 ? Array(r.dropFirst()) : r
+                    let keys = Set(body.dropFirst(2).prefix(6).filter { $0 > 3 })
+                    let new = keys.subtracting(held).count
+                    held = keys
+                    guard new > 0 else { return }
+                    let now = Date()
+                    lock.withLock {
+                        presses.append(contentsOf: repeatElement(now, count: new))
+                        presses.removeAll { now.timeIntervalSince($0) > 60 }
+                    }
+                }
+            }
         }
         thread.name = "everest.apm"
         thread.start()
     }
 
-    static var perMinute: Int {
-        lock.lock(); defer { lock.unlock() }
+    /// `kIOReturnExclusiveAccess`: the device is open exclusively elsewhere.
+    private static let kIOReturnExclusiveAccessCode: Int32 = Int32(bitPattern: 0xE000_02C5)
+
+    private static func record(_ n: Int) {
         let now = Date()
-        presses.removeAll { now.timeIntervalSince($0) > 60 }
-        return presses.count
+        lock.withLock {
+            presses.append(contentsOf: repeatElement(now, count: n))
+            presses.removeAll { now.timeIntervalSince($0) > 60 }
+        }
+    }
+
+    nonisolated(unsafe) private static var tapPort: CFMachPort?
+
+    /// A listen-only tap on key-down events (held keys repeating not
+    /// counted), on this thread's run loop, while `running` holds.
+    private static func countFromEvents(while running: () -> Bool, log: (String) -> Void) {
+        let mask = CGEventMask(1) << CGEventType.keyDown.rawValue
+        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
+                                          eventsOfInterest: mask, callback: { _, type, event, _ in
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                if let port = KeyRate.tapPort { CGEvent.tapEnable(tap: port, enable: true) }
+            } else if type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                KeyRate.record(1)
+            }
+            return Unmanaged.passUnretained(event)
+        }, userInfo: nil) else {
+            log("APM: macOS's key events could not be read either (Input Monitoring), counter off")
+            return
+        }
+        tapPort = tap
+        let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        while running() { _ = CFRunLoopRunInMode(.defaultMode, 0.5, false) }
+        CGEvent.tapEnable(tap: tap, enable: false)
+        CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .commonModes)
+        CFMachPortInvalidate(tap)
+        tapPort = nil
+    }
+
+    static func stop() {
+        lock.withLock {
+            generation &+= 1
+            active = false
+        }
+    }
+
+    static var perMinute: Int {
+        lock.withLock {
+            let now = Date()
+            presses.removeAll { now.timeIntervalSince($0) > 60 }
+            return presses.count
+        }
     }
 }
 
@@ -162,6 +243,7 @@ enum Daemon {
             waiting = nil
             log("keyboard connected")
             session(kb, verbose: verbose)
+            KeyRate.stop()
             ActiveProfile.current = nil
             kb.close()
             log("keyboard connection lost — reconnecting")
@@ -194,8 +276,10 @@ enum Daemon {
             log("profile \(profile): lighting re-sent")
         }
 
+        var isDigitalClock: Bool { cfg.clockStyle == "digital" }
+
         if cfg.applyClockOnStart {
-            kb.setTime(style: cfg.clockStyle == "digital" ? 0x01 : 0x00,
+            kb.setTime(style: isDigitalClock ? 0x01 : 0x00,
                        twelveHour: cfg.clockFormat == "12h")
         }
 
@@ -210,13 +294,15 @@ enum Daemon {
         ActiveProfileFile.write(profile)
         // A night that ended with no session to see it (a restart, a crash)
         // may have left the keyboard dark: run the morning steps. Checked
-        // before the dial mode below, which rewrites the screens' bytes.
+        // before the dial mode and display writes below, which rewrite bytes.
+        var wasDarkRecovery = false
         if !NightMode.active {
             let own = cfg.profileIndex(profile).map { ProfileSwitch.slot(for: cfg.profiles[$0]) } ?? 0
             let off = FirmwareLighting.Effect.off.slot
             if kb.state().flatMap({ Proto.displayBytes($0.raw) }) == Proto.displaysOff
                 || (own != off && kb.lightingSlot() == off) {
                 nightApplied = true
+                wasDarkRecovery = true
             }
         }
         // Night screens put back on (a dial mode switch from the app
@@ -225,12 +311,21 @@ enum Daemon {
         // The dial and D1–D4 screens were darkened by a night and not put
         // back on yet.
         var darkened = NightMode.active
-        let startMode = cfg.profileIndex(profile).flatMap { cfg.profiles[$0].dialMode } ?? cfg.mainDisplayMode
-        if let mode = Proto.MainMode(rawValue: startMode) { kb.setMainMode(mode) }
         // The daemon is the one process that sets profiles up (two at once
         // wiped the keyboard). It may leave the keyboard on a new profile;
-        // the polling below follows it.
+        // sync `profile` before neutralising or applying display settings.
         var profilesPrepared = ProfileSwitch.prepareProfiles(cfg, keyboard: kb, report: log)
+        if let actual = kb.knownProfile().map(Int.init), actual != profile {
+            profile = actual
+            if wasDarkRecovery && !NightMode.active { nightApplied = true }
+        }
+        if !NightMode.active && nightApplied != true {
+            _ = kb.setDisplayBytes(Proto.displayBrightnessBytes(for: cfg))
+            let startMode = cfg.profileIndex(profile).flatMap { cfg.profiles[$0].dialMode } ?? cfg.mainDisplayMode
+            if let mode = Proto.MainMode(rawValue: startMode) {
+                kb.setMainMode(mode, digitalClock: isDigitalClock)
+            }
+        }
         var lastPrepareTry = Date()
         var lastProfileQuery = Date()
         var lastFrontCheck = Date.distantPast
@@ -288,7 +383,8 @@ enum Daemon {
                 lastFrontCheck = now
                 if let target = switcher.update(frontApp: AutoSwitcher.frontmostBundleID, current: profile, config: cfg),
                    let i = cfg.profileIndex(target) {
-                    ProfileSwitch.activate(cfg.profiles[i], keyboard: kb)
+                    ProfileSwitch.activate(cfg.profiles[i], keyboard: kb,
+                                           night: NightMode.active, digitalClock: isDigitalClock)
                     profile = target
                     neutralise(target)
                     log("profile \(target) « \(cfg.profiles[i].name) » (front app)")
@@ -299,7 +395,8 @@ enum Daemon {
             if let request = ProfileRequest.take(),
                let target = ProfileRequest.resolve(request, current: profile, config: cfg),
                let i = cfg.profileIndex(target), target != profile {
-                ProfileSwitch.activate(cfg.profiles[i], keyboard: kb)
+                ProfileSwitch.activate(cfg.profiles[i], keyboard: kb,
+                                       night: NightMode.active, digitalClock: isDigitalClock)
                 profile = target
                 neutralise(target)
                 log("profile \(target) « \(cfg.profiles[i].name) » (profile key)")
@@ -332,31 +429,29 @@ enum Daemon {
                 // takes it (nightApplied may have gone nil during the night on
                 // a profile change, which skipped this before).
                 if !night, darkened, nightApplied != nil, nightApplied == false {
-                    if kb.setDisplays(off: false) { darkened = false } else { log("night mode: screens still off, trying again") }
+                    if kb.setDisplayBytes(Proto.displayBrightnessBytes(for: cfg)) {
+                        darkened = false
+                    } else {
+                        log("night mode: screens still off, trying again")
+                    }
                 }
                 if night != nightApplied {
                     let own = cfg.profileIndex(profile).map { ProfileSwitch.slot(for: cfg.profiles[$0]) } ?? 0
-                    // The settings write (dial and D1–D4 screens) brings the
-                    // key lighting back on, so at night it goes first and
-                    // the Off slot last; in the morning the profile's slot
-                    // first, then the screens back to following the lighting.
+                    // At night the screens go dark, then the Off slot; in the
+                    // morning the screens come back, then the profile's slot.
                     let slot = night ? FirmwareLighting.Effect.off.slot : own
-                    if night, !kb.setDisplays(off: true) { log("night mode: the keyboard did not switch its screens off") }
-                    let reported = kb.switchLighting(profile: UInt8(profile), slot: slot)
-                    if reported != slot { log("night mode: the keyboard reports lighting slot \(reported.map(String.init) ?? "?"), not \(slot)") }
                     if night {
+                        if !kb.setDisplays(off: true) { log("night mode: the keyboard did not switch its screens off") }
                         darkened = true
                     } else if darkened || nightApplied != nil {
-                        if kb.setDisplays(off: false) {
+                        if kb.setDisplayBytes(Proto.displayBrightnessBytes(for: cfg)) {
                             darkened = false
-                            // That write put every profile's screens back to
-                            // following the lighting: keep the ones set off.
-                            for p in cfg.profiles where p.dScreensOff == true {
-                                _ = kb.setProfileDisplays(profile: p.id, dial: 0x00, numpad: Proto.displaysOff)
-                            }
+                        } else {
+                            log("night mode: the keyboard did not switch its screens back on")
                         }
-                        else { log("night mode: the keyboard did not switch its screens back on") }
                     }
+                    let reported = kb.switchLighting(profile: UInt8(profile), slot: slot)
+                    if reported != slot { log("night mode: the keyboard reports lighting slot \(reported.map(String.init) ?? "?"), not \(slot)") }
                     if !night { displaysFixes = 0 }
                     if nightApplied != nil || night { log(night ? "night mode: lights off" : "night mode: lights back on") }
                     nightApplied = night
@@ -365,12 +460,21 @@ enum Daemon {
                 if stamp != configStamp {
                     configStamp = stamp
                     let before = ProfileSwitch.dockProfiles(for: cfg)
+                    let beforeDisplays = Proto.displayBrightnessBytes(for: cfg)
+                    let beforeMonitor = cfg.monitorMode
                     cfg = Config.load()
                     log("config reloaded")
                     // A profile added or removed in the app.
                     if ProfileSwitch.dockProfiles(for: cfg) != before {
                         profilesPrepared = ProfileSwitch.prepareProfiles(cfg, keyboard: kb, report: log)
                         lastReply = Date()
+                    }
+                    let wantedDisplays = Proto.displayBrightnessBytes(for: cfg)
+                    if !NightMode.active && !darkened && wantedDisplays != beforeDisplays {
+                        _ = kb.setDisplayBytes(wantedDisplays)
+                    }
+                    if cfg.monitorMode != beforeMonitor {
+                        if cfg.monitorMode { KeyRate.start(log: log) } else { KeyRate.stop() }
                     }
                 }
             }
@@ -401,7 +505,7 @@ enum Daemon {
                     let wanted = cfg.profileIndex(profile).flatMap { cfg.profiles[$0].dialMode } ?? cfg.mainDisplayMode
                     if let mode = Proto.MainMode(rawValue: wanted), mode != .image {
                         lastDialFix = now
-                        kb.setMainMode(mode)
+                        kb.setMainMode(mode, digitalClock: isDigitalClock)
                         log("dial: back to \(mode.rawValue) (the keyboard showed the picture)")
                     }
                 }
@@ -411,17 +515,17 @@ enum Daemon {
                         profile = p
                         log("profile \(p) active (from the keyboard)")
                         neutralise(p)
-                        // Byte 11 is the active lighting slot. When it is
-                        // already the profile's (the app switched and sent the
-                        // effect), sending it again only makes the LEDs blink.
-                        let reportedSlot = packet.count > 11 ? packet[11] : 0xFF
-                        let wantedSlot = cfg.profileIndex(p).map { ProfileSwitch.slot(for: cfg.profiles[$0]) }
-                        // At night the Off slot stays: the night block puts
-                        // the new profile dark again.
-                        if reportedSlot != wantedSlot, !NightMode.active { relight(p) }
-                        if let i = cfg.profileIndex(p), let raw = cfg.profiles[i].dialMode,
-                           let mode = Proto.MainMode(rawValue: raw) {
-                            kb.setMainMode(mode)
+                        if !NightMode.active {
+                            // Byte 11 is the active lighting slot. When it is
+                            // already the profile's (the app switched and sent the
+                            // effect), sending it again only makes the LEDs blink.
+                            let reportedSlot = packet.count > 11 ? packet[11] : 0xFF
+                            let wantedSlot = cfg.profileIndex(p).map { ProfileSwitch.slot(for: cfg.profiles[$0]) }
+                            if let i = cfg.profileIndex(p), let raw = cfg.profiles[i].dialMode,
+                               let mode = Proto.MainMode(rawValue: raw) {
+                                kb.setMainMode(mode, digitalClock: isDigitalClock)
+                            }
+                            if reportedSlot != wantedSlot { relight(p) }
                         }
                     }
                 }

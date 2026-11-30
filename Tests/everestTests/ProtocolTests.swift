@@ -414,5 +414,40 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(Proto.displayBrightnessByte(percent: 50), 0xB2)
         XCTAssertEqual(Proto.displayBrightnessByte(percent: 75), 0xCB)
         XCTAssertEqual(Proto.displayBrightnessByte(percent: 100), 0xE4)
+
+        let bulk: [UInt8] = [0x00, 0x00, 0xE4, 0x80, 0x99, 0xB2, 0xCB, 0x00, 0x80, 0x80]
+        let packet = try XCTUnwrap(Proto.displayBrightness(from: reply, bytes: bulk))
+        XCTAssertEqual(Array(packet[23...32]), bulk)
+        XCTAssertNil(Proto.displayBrightness(from: reply, bytes: [0x00, 0x80]))
+
+        var cfg = Config()
+        var p2 = ProfileConfig(id: 2, name: "Idle")
+        p2.dialBrightness = 100
+        p2.dScreensOff = true
+        cfg.profiles.append(p2)
+        var p3 = ProfileConfig(id: 3, name: "Dim")
+        p3.dialBrightness = 50
+        p3.dScreensBrightness = 25
+        cfg.profiles.append(p3)
+        XCTAssertEqual(Proto.displayBrightnessBytes(for: cfg), [0x00, 0x00, 0xE4, 0x80, 0xB2, 0x99, 0x00, 0x00, 0x00, 0x00])
+    }
+
+    func testDigitalClockNibbleAndKnownDialMenus() throws {
+        let reply = Proto.packet([0x11, 0x14, 0x00, 0x00, 0x01, 0xFF, 0x00, 0xF0, 0xCC, 0x20, 0x11, 0x2C, 0x01, 0x1E, 0x00,
+                                  0x01, 0x02, 0x13, 0x14, 0x15, 0x02, 0x00, 0x32])
+        let digital = try XCTUnwrap(Proto.modeWrite(from: reply, mode: .clock, digitalClock: true))
+        XCTAssertEqual(digital[10], 0x20, "digital clock high nibble 0x20 with screensaver bit off")
+        XCTAssertEqual(DeviceState(raw: digital).mainMode, .clock)
+        XCTAssertEqual(Proto.modeSwitch(deviceBytes: [0xF0, 0xCC, 0x20], mode: .clock, digitalClock: true)[10], 0x20)
+
+        var probe = reply
+        probe[10] = 0x31
+        XCTAssertEqual(DeviceState(raw: probe).knownDialMenuName, "stopwatch")
+        probe[10] = 0x41
+        XCTAssertEqual(DeviceState(raw: probe).knownDialMenuName, "timer")
+        probe[10] = 0x81
+        XCTAssertEqual(DeviceState(raw: probe).knownDialMenuName, "brightness")
+        probe[10] = 0x51
+        XCTAssertNil(DeviceState(raw: probe).knownDialMenuName)
     }
 }

@@ -13,7 +13,7 @@ enum KeyImageStyle {
     /// screens off, dimmed with the keys off, else its picture (or the
     /// factory one).
     static func image(_ profile: ProfileConfig, _ i: Int) -> NSImage? {
-        if profile.dScreensOff == true { return black }
+        if profile.areDScreensOff { return black }
         let b = i < profile.buttons.count ? profile.buttons[i] : nil
         let image = b?.iconPath.flatMap(ImageFileCache.image) ?? FactoryIcons.image(i)
         if profile.dKeysOff == true { return image.map(dimmed) }
@@ -78,7 +78,9 @@ extension EverestModel {
             source = lighting.source
             firmwareLighting = lighting.firmware
             effect = lighting.mac
-            if source == .mac { startPlayer() }
+            if source == .mac {
+                if NightMode.active { playerPausedForNight = true } else { startPlayer() }
+            }
         }
         report(tr("status.configReloaded"))
     }
@@ -127,12 +129,16 @@ extension EverestModel {
         }
     }
 
-    /// True while any operation on the display keys is running.
-    var keysBusy: Bool { keyUpload != nil }
+    /// True while any operation on the display keys or dial screen is running.
+    var keysBusy: Bool { keyUpload != nil || dialUploading }
+
+    private var busyTargetLabel: String {
+        keyUpload.map { "D\($0.button + 1)" } ?? tr("device.dial")
+    }
 
     func uploadIcon(button: Int, url: URL) {
-        guard keyUpload == nil else {
-            report(tr("status.uploadBusyAlready", "D\(keyUpload!.button + 1)"), error: true)
+        guard !keysBusy else {
+            report(tr("status.uploadBusyAlready", busyTargetLabel), error: true)
             return
         }
         keyUpload = KeyUpload(button: button, preview: NSImage(contentsOf: url))
@@ -216,23 +222,32 @@ extension EverestModel {
     }
 
     func resetButtonIcon(_ button: Int) {
-        guard keyUpload == nil else {
-            report(tr("status.uploadBusy", "D\(keyUpload!.button + 1)"), error: true)
+        guard !keysBusy else {
+            report(tr("status.uploadBusy", busyTargetLabel), error: true)
             return
         }
         let slot = config.selectedProfile
-        runDevice(tr("reset.title")) { kb in
+        let neutralise = !config.keepFlashActions
+        runDevice(tr("reset.title"), { kb in
             // ResetNumpadPic: up to 5 s for the echo, as SDKDLL.
             kb.send(Proto.resetNumpadPics(1 << UInt8(button), slot: slot))
             // The reset also brings back the factory action of the key.
-            kb.neutraliseKeyActions()
+            if neutralise { kb.neutraliseKeyActions() }
             return tr("status.factoryIconRestored", "D\(button + 1)")
-        }
-        config.buttons[button].iconPath = nil
-        persist()
+        }, onSuccess: { [weak self] in
+            guard let self, let i = self.config.profileIndex(slot),
+                  button < self.config.profiles[i].buttons.count else { return }
+            self.config.profiles[i].buttons[button].iconPath = nil
+            self.persist()
+        })
     }
 
     func uploadDialImage(url: URL) {
+        guard !keysBusy else {
+            report(tr("status.uploadBusyAlready", busyTargetLabel), error: true)
+            return
+        }
+        dialUploading = true
         progress = 0
         report(tr("status.sendingImage"))
         device.async { [weak self] in
@@ -246,6 +261,7 @@ extension EverestModel {
                     DispatchQueue.main.async { self?.progress = Double(pct) / 100.0 }
                 }
                 DispatchQueue.main.async {
+                    self?.dialUploading = false
                     self?.config.dialImagePath = url.path
                     self?.persist()
                     self?.progress = nil
@@ -254,6 +270,7 @@ extension EverestModel {
                 }
             } catch {
                 DispatchQueue.main.async {
+                    self?.dialUploading = false
                     self?.progress = nil
                     self?.report(tr("status.uploadFailed", error.localizedDescription), error: true)
                 }
@@ -263,15 +280,17 @@ extension EverestModel {
 
     func setDialMode(_ mode: Proto.MainMode, label: String) {
         config.mainDisplayMode = mode.rawValue
+        let profileID = config.selectedProfile
         // A profile with a dial mode of its own takes the new one too, or the
         // daemon (which follows the profile's mode) would put the old one
         // back within 10 s.
-        if let i = config.profileIndex(config.selectedProfile), config.profiles[i].dialMode != nil {
+        if let i = config.profileIndex(profileID), config.profiles[i].dialMode != nil {
             config.profiles[i].dialMode = mode.rawValue
         }
+        let digital = config.clockStyle == "digital"
         persist()
         runDevice(tr("status.displayLabel")) { kb in
-            kb.setMainMode(mode)
+            kb.setMainMode(mode, digitalClock: digital)
             return tr("status.dialMode", label)
         }
     }
@@ -279,20 +298,37 @@ extension EverestModel {
     /// The dial's picture back to the Mountain logo, and forgotten by the
     /// config so it does not come back with a later upload or preview.
     func restoreFactoryDialLogo() {
-        config.dialImagePath = nil
-        persist()
-        runDevice(tr("reset.title")) { kb in
+        guard !keysBusy else {
+            report(tr("status.uploadBusy", busyTargetLabel), error: true)
+            return
+        }
+        runDevice(tr("reset.title"), { kb in
             kb.resetDial()
             return tr("displays.logoRestored")
-        }
+        }, onSuccess: { [weak self] in
+            self?.config.dialImagePath = nil
+            self?.persist()
+        })
+    }
+
+    /// Clock type or 12 h / 24 h changed: saved and sent to the keyboard at
+    /// once, as Base Camp's SaveDispalyDialClock does (no sync button).
+    func setClock(style: String? = nil, format: String? = nil) {
+        if let style { config.clockStyle = style }
+        if let format { config.clockFormat = format }
+        syncClock()
     }
 
     func syncClock() {
         let style: UInt8 = config.clockStyle == "digital" ? 0x01 : 0x00
         let twelve = config.clockFormat == "12h"
+        let syncMode = config.mainDisplayMode == "clock"
         persist()
         runDevice(tr("mode.clock")) { kb in
             kb.setTime(style: style, twelveHour: twelve)
+            if syncMode {
+                kb.setMainMode(.clock, digitalClock: style == 0x01)
+            }
             return tr("status.clockSynced")
         }
     }

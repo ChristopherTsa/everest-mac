@@ -45,7 +45,6 @@ extension L10n {
         // MARK: clock
         "clock.analog": "Analógico",
         "clock.digital": "Digital",
-        "clock.sync": "Sincronizar",
 
         // MARK: colormode
         "colormode.dual": "Duas cores",

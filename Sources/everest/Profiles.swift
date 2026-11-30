@@ -36,16 +36,19 @@ enum ProfileSwitch {
     }
 
     /// Make a profile active on the keyboard and apply its dial mode.
-    static func activate(_ profile: ProfileConfig, keyboard kb: Keyboard) {
-        let wanted = slot(for: profile)
+    static func activate(_ profile: ProfileConfig, keyboard kb: Keyboard,
+                         night: Bool = false, digitalClock: Bool = false) {
+        let wanted = night ? FirmwareLighting.Effect.off.slot : slot(for: profile)
+        // Set the dial mode before switching the lighting slot: a `11 14` write
+        // wakes key lighting back up when the target profile's slot is Off (8).
+        if !night, let raw = profile.dialMode, let mode = Proto.MainMode(rawValue: raw) {
+            kb.setMainMode(mode, digitalClock: digitalClock)
+        }
         kb.send(FirmwareLighting.switchProfile(UInt8(profile.id), slot: wanted), wait: 0.3)
         // Like Base Camp, the switch alone: an initialised profile has its
         // effect in flash. Sending the effect again made the LEDs blink, so
         // only when the keyboard did not land on the profile's slot.
-        if kb.lightingSlot() != wanted { relight(profile, keyboard: kb) }
-        if let raw = profile.dialMode, let mode = Proto.MainMode(rawValue: raw) {
-            kb.setMainMode(mode)
-        }
+        if !night, kb.lightingSlot() != wanted { relight(profile, keyboard: kb) }
     }
 
     /// The dial's Profile-menu bytes for the given active profile ids: visible
