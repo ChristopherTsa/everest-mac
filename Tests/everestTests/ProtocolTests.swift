@@ -237,14 +237,15 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(Proto.volume(level: 7), Proto.packet([0x11, 0x83, 0, 0, 7]))
         let sw = Proto.modeSwitch(deviceBytes: [0xF3, 0xCC, 0x23], mode: .cpu)
         XCTAssertEqual(Array(sw[0...5]), [0x11, 0x14, 0, 1, 2, 0xFF])
-        XCTAssertEqual(Array(sw[7...10]), [0xF3, 0xCC, 0x23, 0x91])
+        XCTAssertEqual(Array(sw[7...10]), [0xF3, 0xCC, 0x23, 0x90], "CPU, screensaver bit off")
         XCTAssertEqual(Proto.MainMode.allCases.map(\.menuByte),
                        [0x01, 0x11, 0x71, 0x91, 0xA1, 0xB1, 0xC1, 0xD1, 0xE1])
     }
 
     func testActionWrites() {
-        XCTAssertEqual(Proto.actionSlot(button: 2), Proto.packet([0x12, 0x08, 0x00, 0x03]))
         XCTAssertEqual(Array(Proto.actionData(":", type: 0x04).prefix(6)), [0x17, 0xAA, 0x02, 0x00, 0x04, 0x3A])
+        // One key id per display key (Base Camp DLLKeyId 170–173).
+        XCTAssertEqual((0..<4).map { Proto.actionData(button: $0, ":", type: 0x04)[1] }, [0xAA, 0xAB, 0xAC, 0xAD])
     }
 
     func testButtonEvents() {
@@ -277,17 +278,112 @@ final class ProtocolTests: XCTestCase {
                                   0x12, 0x13, 0x14, 0x15, 0x01, 0x00, 0x32])
         XCTAssertEqual(Proto.displayBytes(reply), 0x00)
         let off = try XCTUnwrap(Proto.displayBrightness(from: reply, byte: Proto.displaysOff))
-        var expected = Proto.modeSwitch(deviceBytes: [0x00, 0x76, 0xCC], mode: .volume)
+        var expected = reply
+        expected[3] = 0x01; expected[4] = 0x02; expected[20] = 0x02
         for i in 23...32 { expected[i] = 0x80 }
-        XCTAssertEqual(off, expected, "the mode switch on the current mode, not the reply echoed (the keyboard ignores that)")
+        XCTAssertEqual(off, expected, "the reply with the write flag and 02 plugged flags, only the brightness bytes changed")
         XCTAssertEqual(Array(off[0...5]), [0x11, 0x14, 0x00, 0x01, 0x02, 0xFF])
         XCTAssertEqual(Proto.displayBytes(off), 0x80)
         let back = try XCTUnwrap(Proto.displayBrightness(from: reply, byte: Proto.displaysFollowLighting))
         XCTAssertTrue(back[23...32].allSatisfy { $0 == 0x00 })
-        reply[10] = 0x42
-        XCTAssertNil(Proto.displayBrightness(from: reply, byte: 0x80), "unknown dial mode: nothing written")
+        reply[10] = 0x31
+        XCTAssertNil(DeviceState(raw: reply).mainMode, "stopwatch: no MainMode case")
+        XCTAssertEqual(try XCTUnwrap(Proto.displayBrightness(from: reply, byte: 0x80))[10], 0x31,
+                       "the stopwatch screen still gets its brightness, dial byte kept")
+        reply[10] = 0x21
+        XCTAssertEqual(DeviceState(raw: reply).mainMode, .clock, "the other clock nibble")
         reply[24] = 0x80
         XCTAssertNil(Proto.displayBytes(reply), "mixed bytes")
         XCTAssertNil(Proto.displayBrightness(from: Proto.packet([0x11, 0x00]), byte: 0x80), "not a settings reply")
+    }
+
+    /// A mode switch keeps what the keyboard reported (the dial's profile
+    /// list above all) and turns the screensaver off.
+    func testModeWriteKeepsSettings() throws {
+        // Profile list with profile 2 listed (02), clock with screensaver on.
+        let reply = Proto.packet([0x11, 0x14, 0x00, 0x00, 0x01, 0xFF, 0x00, 0xF0, 0xCC, 0x20, 0x11, 0x2C, 0x01, 0x1E, 0x00,
+                                  0x01, 0x02, 0x13, 0x14, 0x15, 0x02, 0x00, 0x32])
+        XCTAssertEqual(DeviceState(raw: reply).mainMode, .clock)
+        XCTAssertEqual(DeviceState(raw: reply).dockProfiles, [0x01, 0x02, 0x13, 0x14, 0x15])
+        let p = try XCTUnwrap(Proto.modeWrite(from: reply, mode: .cpu))
+        XCTAssertEqual(p[10], 0x90, "CPU, screensaver off")
+        XCTAssertEqual(Array(p[11...19]), Array(reply[11...19]), "timers and profile list as read")
+        XCTAssertEqual(Array(p[0...4]), [0x11, 0x14, 0x00, 0x01, 0x02])
+        XCTAssertEqual(DeviceState(raw: p).mainMode, .cpu)
+        var turnOff = reply
+        turnOff[10] = 0x13
+        XCTAssertEqual(try XCTUnwrap(Proto.modeWrite(from: turnOff, mode: .clock))[10], 0x12, "turn-off bit kept")
+        XCTAssertNil(Proto.modeWrite(from: Proto.packet([0x11, 0x00]), mode: .clock))
+    }
+
+    func testPrepareImagePayloadPatchesZeroChecksum() {
+        // Pure black 72×72 RGB565 payload: checksum 0 must be bumped to 1
+        // (SDKDLL FUN_1000cfc0), or the firmware keeps the factory picture.
+        let black = [UInt8](repeating: 0, count: 10_368)
+        let prepared = Proto.prepareImagePayload(black)
+        XCTAssertEqual(prepared.checksum, 1)
+        XCTAssertEqual(prepared.data[0], 1)
+        XCTAssertTrue(prepared.data.dropFirst().allSatisfy { $0 == 0 })
+
+        // Non-zero checksum is left untouched.
+        let sample: [UInt8] = [0x12, 0x34, 0x56]
+        let kept = Proto.prepareImagePayload(sample)
+        XCTAssertEqual(kept.data, sample)
+        XCTAssertEqual(kept.checksum, 0x9C)
+
+        // Wrap-around checksum 0 starting with 0xFF bumps the first byte < 0xFF
+        // so the real byte sum still matches checksum == 1.
+        var wrap = [UInt8](repeating: 0xFF, count: 256)
+        wrap.append(0x00)
+        wrap.append(0x00)
+        // 256 * 0xFF = 0xFF00; add 0x80 + 0x80 -> 0x10000 & 0xFFFF == 0.
+        wrap[256] = 0x80
+        wrap[257] = 0x80
+        let fixed = Proto.prepareImagePayload(wrap)
+        XCTAssertEqual(fixed.checksum, 1)
+        let recomputed = fixed.data.reduce(UInt16(0)) { $0 &+ UInt16($1) }
+        XCTAssertEqual(recomputed, 1)
+    }
+
+    func testParseTransferAckAndPicCancel() throws {
+        // Final commit OK: aa 55 10 fa <10368 LE> <0x0001 LE> fa
+        let ok = Proto.packet([0xAA, 0x55, 0x10, 0xFA, 0x80, 0x28, 0x00, 0x01, 0x00, 0xFA])
+        let ack = try XCTUnwrap(Proto.parseTransferAck(ok))
+        XCTAssertTrue(ack.isOk)
+        XCTAssertEqual(ack.received, 10_368)
+        XCTAssertEqual(ack.checksum, 1)
+        XCTAssertTrue(ack.isCommitted(expectedChecksum: 1))
+        XCTAssertFalse(ack.isCommitted(expectedChecksum: 2), "checksum mismatch must fail")
+
+        // Rejected commit: byte 9 == 0xFE (not 0xFA)
+        let rejected = Proto.packet([0xAA, 0x55, 0x10, 0xFA, 0x80, 0x28, 0x00, 0x01, 0x00, 0xFE])
+        XCTAssertFalse(try XCTUnwrap(Proto.parseTransferAck(rejected)).isCommitted(expectedChecksum: 1))
+
+        // Fast-OK (0xFC) and busy (0xFB)
+        let fast = Proto.packet([0xAA, 0x55, 0x10, 0xFC, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00])
+        XCTAssertTrue(try XCTUnwrap(Proto.parseTransferAck(fast)).isFastOk)
+        let busy = Proto.packet([0xAA, 0x55, 0x10, 0xFB, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00])
+        XCTAssertTrue(try XCTUnwrap(Proto.parseTransferAck(busy)).isBusy)
+
+        XCTAssertEqual(Array(Proto.picCancel.prefix(4)), [0x1D, 0x00, 0x00, 0x00])
+    }
+
+    func testProfileDisplayBrightness() throws {
+        let reply = Proto.packet([0x11, 0x14, 0x00, 0x00, 0x01, 0xFF, 0x00, 0xF0, 0xCC, 0x20, 0x10, 0x2C, 0x01, 0x1E, 0x00,
+                                  0x01, 0x02, 0x13, 0x14, 0x15, 0x02, 0x00, 0x32])
+        let p = try XCTUnwrap(Proto.profileDisplayBrightness(from: reply, profile: 2, dial: 0xE4, numpad: 0x80))
+        XCTAssertEqual(Array(p[23...24]), [0x00, 0x00], "profile 1 untouched")
+        XCTAssertEqual(Array(p[25...26]), [0xE4, 0x80], "profile 2 dial 100%, numpad 0% off")
+        XCTAssertTrue(p[27...32].allSatisfy { $0 == 0x00 }, "profiles 3–5 untouched")
+
+        XCTAssertNil(Proto.profileDisplayBrightness(from: reply, profile: 0, dial: 0xE4, numpad: 0x80))
+        XCTAssertNil(Proto.profileDisplayBrightness(from: reply, profile: 6, dial: 0xE4, numpad: 0x80))
+
+        XCTAssertEqual(Proto.displayBrightnessByte(percent: nil), 0x00)
+        XCTAssertEqual(Proto.displayBrightnessByte(percent: 0), 0x80)
+        XCTAssertEqual(Proto.displayBrightnessByte(percent: 25), 0x99)
+        XCTAssertEqual(Proto.displayBrightnessByte(percent: 50), 0xB2)
+        XCTAssertEqual(Proto.displayBrightnessByte(percent: 75), 0xCB)
+        XCTAssertEqual(Proto.displayBrightnessByte(percent: 100), 0xE4)
     }
 }

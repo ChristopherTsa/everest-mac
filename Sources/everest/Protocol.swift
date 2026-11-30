@@ -7,6 +7,28 @@ import Foundation
 enum Proto {
     static let packetSize = 64
 
+    /// How long SDKDLL waits for a command's reply (its callers of
+    /// `FUN_1000be60`; 600 ms when they pass none).
+    static func replyTimeout(for packet: [UInt8]) -> TimeInterval {
+        guard packet.count >= 4 else { return 0.6 }
+        switch (packet[0], packet[1]) {
+        case (0x14, 0x00): return 0.95          // SwitchProfile
+        case (0x13, 0x55): return 1.3           // SaveFlash
+        case (0x13, 0x40): return 12            // ResetFlash
+        case (0x13, 0x41), (0x13, 0x42): return 5   // ResetMMDockPic / ResetNumpadPic
+        case (0x11, 0x14) where packet[3] == 0x01: return 2.8   // SetExtendInfo
+        default: return 0.6                     // effects (14 2C, 14 A0…), the rest
+        }
+    }
+
+    /// SDKDLL SwitchToCustomizeEffect: `14 2C 0A 00 FF <brightness>`, the
+    /// rest of the packet 0xFF (memset 0xff), not zeros.
+    static func switchToCustomize(brightness: UInt8) -> [UInt8] {
+        var p = [UInt8](repeating: 0xFF, count: packetSize)
+        p[0] = 0x14; p[1] = 0x2C; p[2] = 0x0A; p[3] = 0x00; p[4] = 0xFF; p[5] = brightness
+        return p
+    }
+
     static func packet(_ bytes: [UInt8], at: [Int: [UInt8]] = [:]) -> [UInt8] {
         var p = [UInt8](repeating: 0, count: packetSize)
         for (i, b) in bytes.enumerated() where i < packetSize { p[i] = b }
@@ -32,8 +54,11 @@ enum Proto {
     static var timeOpen: [UInt8] { packet([0x11, 0x84, 0x00, 0x00]) }
 
     /// 11 84 00 01 00 00 MM DD HH MM SS STYLE
-    static func timeSet(month: UInt8, day: UInt8, hour: UInt8, minute: UInt8, second: UInt8, style: UInt8) -> [UInt8] {
-        packet([0x11, 0x84, 0x00, 0x01, 0x00, 0x00, month, day, hour, minute, second, style])
+    /// SDKDLL SetClockInfo (`FUN_100093c0`): the hour is always 0–23; byte 12
+    /// turns the 12-hour display on.
+    static func timeSet(month: UInt8, day: UInt8, hour: UInt8, minute: UInt8, second: UInt8, style: UInt8,
+                        twelveHour: Bool = false) -> [UInt8] {
+        packet([0x11, 0x84, 0x00, 0x01, 0x00, 0x00, month, day, hour, minute, second, style, twelveHour ? 1 : 0])
     }
 
     // MARK: - Monitor values
@@ -76,12 +101,63 @@ enum Proto {
         p[3] = 0x01; p[4] = 0x02; p[5] = 0xFF
         let db = deviceBytes.count == 3 ? deviceBytes : [0xF3, 0xCC, 0x23]
         p[7] = db[0]; p[8] = db[1]; p[9] = db[2]
-        p[10] = mode.menuByte
+        // Low bit: the screensaver (the Mountain logo after 30 s), off.
+        p[10] = mode.menuByte & ~screensaverBit
         p[11] = 0x1E; p[13] = 0x1E; p[15] = 0x01
         p[16] = 0x12; p[17] = 0x13; p[18] = 0x14; p[19] = 0x15
         p[20] = 0x02; p[22] = 0x32
         return p
     }
+
+    /// Byte 10 (FW_EXTEND_INFO byMMDockScreenSetup): high nibble = what the
+    /// dial shows, bit 0 = screensaver on, bit 1 = turn-off on
+    /// (BaseCamp-Linux, verified there).
+    static let screensaverBit: UInt8 = 0x01
+
+    /// `11 14 00 01 <29 bytes>` (SDKDLL `SetExtendInfo`) built from the block
+    /// the keyboard reported, so only what `change` touches differs. The
+    /// fixed template above also rewrote the dial's profile list (bytes
+    /// 15–19), its timers and its screensaver on every mode switch. The
+    /// plugged flags (bytes 4 and 20) go out as `02`: echoed as read (`01`)
+    /// the keyboard ignores the write.
+    static func settingsWrite(from settings: [UInt8], _ change: (inout [UInt8]) -> Void) -> [UInt8]? {
+        guard settings.count >= 33, settings[0] == 0x11, settings[1] == 0x14 else { return nil }
+        var p = [UInt8](repeating: 0, count: packetSize)
+        p[0] = 0x11; p[1] = 0x14; p[3] = 0x01
+        for i in 4..<33 { p[i] = settings[i] }
+        p[4] = settings[4] != 0 ? 0x02 : 0x00
+        p[20] = settings[20] != 0 ? 0x02 : 0x00
+        change(&p)
+        // SDKDLL SetExtendInfo's checks (FUN at 0x4913): the screensaver and
+        // turn-off delays (bytes 11–12, 13–14, LE) at most 1800 s, the
+        // double-click time (byte 22) at most 200, a menu (byte 5) and a
+        // profile list (15–19) without a zero or two bytes on the same
+        // profile (low nibble): those it refuses.
+        func clampLE(_ i: Int, _ maxValue: Int) {
+            let v = Int(p[i]) | (Int(p[i + 1]) << 8)
+            if v > maxValue { p[i] = UInt8(maxValue & 0xFF); p[i + 1] = UInt8(maxValue >> 8) }
+        }
+        clampLE(11, 1800)
+        clampLE(13, 1800)
+        p[22] = min(p[22], 200)
+        guard p[5] != 0 else { return nil }
+        let list = Array(p[15...19])
+        guard !list.contains(0), Set(list.map { $0 & 0x0F }).count == list.count else { return nil }
+        return p
+    }
+
+    /// The dial switched to `mode` on top of what the keyboard reported:
+    /// the display nibble changes, the screensaver bit goes off, the
+    /// turn-off bit and every other byte stay.
+    static func modeWrite(from settings: [UInt8], mode: MainMode) -> [UInt8]? {
+        settingsWrite(from: settings) { p in
+            p[10] = (mode.menuByte & 0xF0) | (p[10] & 0x0F & ~screensaverBit)
+        }
+    }
+
+    /// Bytes 15–19 (byMMDockShowProfile): one byte per profile, what the
+    /// dial's Profile menu lists. Factory value `01 12 13 14 15`.
+    static let dockProfilesRange = 15...19
 
     /// The `11 14` settings write with new display brightness bytes (SDKDLL
     /// `SetExtendInfo`): the mode switch above, on the dial mode the keyboard
@@ -93,12 +169,12 @@ enum Proto {
     /// (`01`), where a write needs `02`, and the keyboard ignores it. A
     /// settings write, not a picture or sector write; no SaveFlash follows it.
     static func displayBrightness(from settings: [UInt8], byte: UInt8) -> [UInt8]? {
+        // Any dial mode: the write keeps byte 10 as read, so the stopwatch,
+        // timer or brightness screens (no MainMode case) work too.
         guard settings.count >= 33, settings[0] == 0x11, settings[1] == 0x14 else { return nil }
-        let state = DeviceState(raw: settings)
-        guard let mode = state.mainMode else { return nil }
-        var p = modeSwitch(deviceBytes: state.deviceBytes, mode: mode)
-        for i in 23...32 { p[i] = byte }
-        return p
+        return settingsWrite(from: settings) { p in
+            for i in 23...32 { p[i] = byte }
+        }
     }
 
     /// The display brightness byte a settings block holds, when all ten are
@@ -107,6 +183,32 @@ enum Proto {
         guard settings.count >= 33, settings[0] == 0x11, settings[1] == 0x14 else { return nil }
         let b = settings[23]
         return settings[23...32].allSatisfy { $0 == b } ? b : nil
+    }
+
+    /// The `11 14` settings write setting one profile's `(dial, numpad)` display
+    /// brightness pair in `exBrightness` (bytes 23–32, two bytes per profile 1–5):
+    /// `0x00` follows keyboard lighting; `0x80` = 0 % (physically off);
+    /// `0x99`/`0xB2`/`0xCB`/`0xE4` = fixed 25/50/75/100 %.
+    static func profileDisplayBrightness(from settings: [UInt8], profile: Int,
+                                         dial: UInt8, numpad: UInt8) -> [UInt8]? {
+        guard (1...5).contains(profile) else { return nil }
+        let base = 23 + (profile - 1) * 2
+        return settingsWrite(from: settings) { p in
+            p[base] = dial
+            p[base + 1] = numpad
+        }
+    }
+
+    /// Quantise a fixed display brightness percent (0…100) to SDKDLL's steps
+    /// (`SetExtendInfo`, `0x80`/`0x99`/`0xB2`/`0xCB`/`0xE4`), or `0x00` when nil.
+    static func displayBrightnessByte(percent: Int?) -> UInt8 {
+        guard let percent else { return displaysFollowLighting }
+        let p = max(0, min(100, percent))
+        if p < 12 { return 0x80 }
+        if p < 37 { return 0x99 }
+        if p < 62 { return 0xB2 }
+        if p < 87 { return 0xCB }
+        return 0xE4
     }
 
     /// Display brightness bytes: dark (fixed 0 %), or following the lighting
@@ -119,28 +221,20 @@ enum Proto {
 
     // MARK: - Button icons and flash actions
 
-    /// Built-in icon id: 0x40 + button*9 + variant (variant 0..8).
-    static func iconID(button: Int, variant: Int) -> UInt8 {
-        UInt8(0x40 + button * 9 + variant)
-    }
+    /// SDKDLL `SetLaunchContent` (`FUN_1000bd30`): `17 <key id> <total_len>
+    /// 00 <type> <command>`. The key id is Base Camp's DLLKeyId: D1 0xAA,
+    /// D2 0xAB, D3 0xAC, D4 0xAD (EverestDataHelper key table). A key keeps
+    /// its factory function — and shows that function's factory icon instead
+    /// of an uploaded picture — until it gets launch content of its own.
+    /// (This used to write 0xAA for every key, after `12 08 00 <key+1>`,
+    /// which is SetSyncAcrossProfiles, not a slot select: D2–D4 never got
+    /// theirs.) type: 0x02 url/browser, 0x04 shell.
+    static func dKeyID(button: Int) -> UInt8 { 0xAA + UInt8(button) }
 
-    /// 11 00 / 11 02 00 01 01 <iid> 02 — select a built-in icon.
-    static var iconSelectPrefix: [UInt8] { packet([0x11, 0x00]) }
-    static func iconSelect(iid: UInt8) -> [UInt8] {
-        packet([0x11, 0x02, 0x00, 0x01, 0x01, iid, 0x02])
-    }
-
-    /// 12 08 00 <btn+1> — select the flash slot for an action write.
-    static func actionSlot(button: Int) -> [UInt8] {
-        packet([0x12, 0x08, 0x00, UInt8(button + 1)])
-    }
-
-    /// 17 AA <total_len> 00 <type> <command> — the action payload.
-    /// type: 0x02 url/browser, 0x04 shell.
-    static func actionData(_ command: String, type: UInt8) -> [UInt8] {
+    static func actionData(button: Int = 0, _ command: String, type: UInt8) -> [UInt8] {
         let bytes = Array(command.utf8.prefix(55))
         var p = [UInt8](repeating: 0, count: packetSize)
-        p[0] = 0x17; p[1] = 0xAA
+        p[0] = 0x17; p[1] = dKeyID(button: button)
         p[2] = UInt8(1 + bytes.count)
         p[3] = 0x00
         p[4] = type
@@ -188,6 +282,51 @@ enum Proto {
     static let destQuery: [UInt8] = [0xAA, 0x55, 0x22, 0x00]
     /// `aa 55 7f` — the SDK's device reset (SDKDLL ResetDevice).
     static func deviceReset() -> [UInt8] { [0xAA, 0x55, 0x7F] }
+    /// `1d 00` — abort / reset a failed picture transfer (SDKDLL `FUN_1000a1c0`).
+    static var picCancel: [UInt8] { packet([0x1D, 0x00]) }
+
+    /// Compute the 16-bit wrapping checksum for a picture upload, mirroring
+    /// SDKDLL (`FUN_1000cfc0`): if the sum is 0 (e.g. a solid black image),
+    /// increment a byte by 1 so the checksum becomes 1. The firmware treats
+    /// checksum 0 as "no custom image" and keeps showing the factory icon.
+    static func prepareImagePayload(_ image: [UInt8]) -> (data: [UInt8], checksum: UInt16) {
+        var data = image
+        var chk: UInt16 = 0
+        for b in data { chk &+= UInt16(b) }
+        if chk == 0, let i = data.firstIndex(where: { $0 < 0xFF }) {
+            data[i] &+= 1
+            chk = 1
+        }
+        return (data, chk)
+    }
+
+    /// Parsed feature-report reply to a picture chunk (`aa 55 10 <status>
+    /// <received:3 LE> <chk:2 LE> <commit>`). Per SDKDLL `FUN_1000c710`:
+    /// status `0xFA` = OK, `0xFB` = busy, `0xFC` = fast-OK, `0xFE` = error;
+    /// on the last chunk bytes 7–8 echo the 16-bit checksum and byte 9 is
+    /// `0xFA` when the flash commit succeeded.
+    struct TransferAck: Equatable {
+        let status: UInt8
+        let received: Int
+        let checksum: UInt16
+        let commit: UInt8
+
+        var isOk: Bool { status == 0xFA }
+        var isBusy: Bool { status == 0xFB }
+        var isFastOk: Bool { status == 0xFC }
+        var isError: Bool { status == 0xFE }
+
+        func isCommitted(expectedChecksum: UInt16) -> Bool {
+            status == 0xFA && checksum == expectedChecksum && commit == 0xFA
+        }
+    }
+
+    static func parseTransferAck(_ r: [UInt8]) -> TransferAck? {
+        guard r.count >= 10, r[0] == 0xAA, r[1] == 0x55, r[2] == 0x10 else { return nil }
+        let received = Int(r[4]) | (Int(r[5]) << 8) | (Int(r[6]) << 16)
+        let checksum = UInt16(r[7]) | (UInt16(r[8]) << 8)
+        return TransferAck(status: r[3], received: received, checksum: checksum, commit: r[9])
+    }
 
     /// `aa 55 10 sl sm sh clow chigh 00 00 02 profile ledno` (§6.4).
     /// size is little-endian 3 bytes; `ledno` is the 0-based target (D1 = 0;
@@ -218,7 +357,17 @@ struct DeviceState {
     /// Byte 10 — current dial menu (0x01 image, 0x11 clock, ...).
     var modeByte: UInt8 { raw.count > 10 ? raw[10] : 0x00 }
     /// The dial mode the keyboard is on, nil for a byte this code does not know.
-    var mainMode: Proto.MainMode? { Proto.MainMode.allCases.first { $0.menuByte == modeByte } }
+    /// Matched on the high nibble: the low bits are the screensaver and
+    /// turn-off switches, not the mode.
+    /// Base Camp's display nibbles: 0 image, 1 and 2 clock, 3 stopwatch,
+    /// 4 timer, 7 volume, 8 brightness, 9–D PC info, E APM. Stopwatch, timer
+    /// and brightness have no MainMode case: nil for them.
+    var mainMode: Proto.MainMode? {
+        if modeByte & 0xF0 == 0x20 { return .clock }
+        return Proto.MainMode.allCases.first { $0.menuByte & 0xF0 == modeByte & 0xF0 }
+    }
+    /// What the dial's Profile menu lists (bytes 15–19).
+    var dockProfiles: [UInt8] { raw.count > 19 ? Array(raw[Proto.dockProfilesRange]) : [] }
 
     /// FW_EXTEND_INFO (from the Windows SDK, offsets documented by the
     /// BaseCamp-Linux probe): the keyboard's own account of what is attached.
@@ -250,12 +399,9 @@ struct DeviceState {
     /// Button byte in a 0x01 event report: bits for D1..D4 on offset 42.
     static func pressedButton(in packet: [UInt8]) -> Int? {
         guard packet.count > 42, packet[0] == 0x01 else { return nil }
-        switch packet[42] {
-        case 0x02: return 0
-        case 0x04: return 1
-        case 0x08: return 2
-        case 0x10: return 3
-        default: return nil
-        }
+        // A bit per key (D1 0x02 … D4 0x10); two pressed at once used to
+        // give nil. The lowest key wins.
+        let bits = packet[42]
+        return (0..<4).first { bits & (0x02 << UInt8($0)) != 0 }
     }
 }

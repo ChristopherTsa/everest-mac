@@ -64,11 +64,9 @@ func usage() {
                                     switch the main display mode
       image <file> [--frame N]      upload an image to the main display (240x204)
       reset-dial                    restore the factory logo on the dial
-      icons                         list the built-in icon variants
 
     Numpad buttons (D1-D4)
       icon <n> <file> [--frame N]   upload an image to numpad button n (72x72)
-      glyph <n> <variant>           select a built-in glyph on button n
       clear-buttons                 clear Base Camp leftovers from button flash
 
     Lighting
@@ -212,25 +210,6 @@ enum Command {
         } catch {
             fail("Error: \(error)")
         }
-    }
-
-    static func glyph(_ args: [String]) {
-        guard args.count >= 2, let variant = Int(args[1]), variant >= 0, variant <= 8 else {
-            fail("usage: everest glyph <1-4> <0-8>")
-        }
-        let button = parseButton(args[0])
-        let kb = openKeyboard()
-        defer { kb.close() }
-        kb.setIcon(button: button, variant: variant)
-        print("Button D\(button + 1) glyph set to variant \(variant)")
-    }
-
-    static func icons() {
-        let names: [Int: [String]] = [
-            0: ["up arrow", "down arrow", "left arrow", "right arrow", "circle", "dot", "square", "clock", "logo"],
-        ]
-        print("Variants 0-8 map to the factory glyph sheet; variant 7 is the plain clock.")
-        for (_, v) in names { for (i, n) in v.enumerated() { print("  \(i): \(n)") } }
     }
 
     static func clearButtons() {
@@ -517,8 +496,6 @@ case "clock": Command.clock(rest)
 case "mode": Command.mode(rest)
 case "image": Command.image(rest)
 case "icon": Command.icon(rest)
-case "glyph": Command.glyph(rest)
-case "icons": Command.icons()
 case "clear-buttons": Command.clearButtons()
 case "rgb": Command.rgb(rest)
 case "metrics": Command.metricsOnce()

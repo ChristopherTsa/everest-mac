@@ -109,24 +109,45 @@ final class Keyboard {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone.current
         let c = cal.dateComponents([.month, .day, .hour, .minute, .second], from: date)
-        var hour = c.hour ?? 0
-        if twelveHour { hour = hour % 12 == 0 ? 12 : hour % 12 }
+        let hour = c.hour ?? 0
         try? transport.write(Proto.timeAnnounce)
         _ = transport.read(timeout: 0.3)
         try? transport.write(Proto.timeOpen)
         _ = transport.read(timeout: 0.3)
         try? transport.write(Proto.timeSet(month: UInt8(c.month ?? 1), day: UInt8(c.day ?? 1),
                                            hour: UInt8(hour), minute: UInt8(c.minute ?? 0),
-                                           second: UInt8(c.second ?? 0), style: style))
+                                           second: UInt8(c.second ?? 0), style: style,
+                                           twelveHour: twelveHour))
         _ = transport.read(timeout: 0.3)
     }
 
     // MARK: - Main display
 
+    /// Switch the dial on top of the settings the keyboard reports (profile
+    /// list, timers, brightness kept); the fixed template only when the
+    /// keyboard does not answer `11 14`.
     func setMainMode(_ mode: Proto.MainMode) {
-        let deviceBytes = state()?.deviceBytes ?? [0xF3, 0xCC, 0x23]
-        try? transport.write(Proto.modeSwitch(deviceBytes: deviceBytes, mode: mode))
-        _ = transport.read(timeout: 0.5)
+        let current = state()
+        let packet = current.flatMap { Proto.modeWrite(from: $0.raw, mode: mode) }
+            ?? Proto.modeSwitch(deviceBytes: current?.deviceBytes ?? [0xF3, 0xCC, 0x23], mode: mode)
+        send(packet)   // SetExtendInfo: up to 2.8 s, as SDKDLL
+    }
+
+    /// Write the dial's Profile-menu bytes (15–19), everything else as read.
+    /// Returns the bytes the keyboard reports afterwards.
+    func setDockProfiles(_ bytes: [UInt8]) -> [UInt8]? {
+        guard bytes.count == 5, let raw = state()?.raw,
+              let p = Proto.settingsWrite(from: raw, { p in
+                  for (i, b) in zip(Proto.dockProfilesRange, bytes) { p[i] = b }
+              }) else { return nil }
+        try? transport.write(p)
+        // The keyboard takes up to a few seconds to apply a settings write.
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.3)
+            if let s = state(), s.dockProfiles == bytes { return s.dockProfiles }
+        }
+        return state()?.dockProfiles
     }
 
     /// Dial and D1–D4 screens dark (`off`) or back to following the
@@ -149,6 +170,24 @@ final class Keyboard {
         return false
     }
 
+    /// Set one profile's `(dial, numpad)` display brightness bytes in `11 14`
+    /// and read back bytes 23–32 until applied.
+    @discardableResult
+    func setProfileDisplays(profile: Int, dial: UInt8, numpad: UInt8) -> [UInt8]? {
+        guard (1...5).contains(profile), let raw = state()?.raw,
+              let p = Proto.profileDisplayBrightness(from: raw, profile: profile, dial: dial, numpad: numpad) else { return nil }
+        let base = 23 + (profile - 1) * 2
+        try? transport.write(p)
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.3)
+            if let s = state(), s.raw.count >= 33, s.raw[base] == dial, s.raw[base + 1] == numpad {
+                return Array(s.raw[23...32])
+            }
+        }
+        return state().flatMap { $0.raw.count >= 33 ? Array($0.raw[23...32]) : nil }
+    }
+
     /// Lighting slot of the active profile, then check the keyboard is on
     /// it (`11 00` byte 11) and send it again if not. Returns the slot the
     /// keyboard reports.
@@ -159,21 +198,23 @@ final class Keyboard {
             send(FirmwareLighting.switchProfile(profile, slot: slot), wait: 0.3)
             transport.flush()
             try? transport.write(Proto.packet([0x11, 0x00]))
-            reported = waitReply(0x00, timeout: 1).flatMap { $0.count > 11 ? $0[11] : nil }
+            let reply = waitReply(0x00, timeout: 1)
+            reported = reply.flatMap { $0.count > 11 ? $0[11] : nil }
             if reported == slot { break }
+            // The dial moved to another profile meanwhile: do not pull the
+            // keyboard back to this one.
+            if let r = reply, r.count > 10, (1...5).contains(r[10]), r[10] != profile { break }
             Thread.sleep(forTimeInterval: 0.5)
         }
         return reported
     }
 
     func resetDial() {
-        try? transport.write(Proto.resetDial)
-        _ = transport.read(timeout: 0.5)
+        send(Proto.resetDial)   // ResetMMDockPic: up to 5 s, as SDKDLL
     }
 
     func sendMetric(index: UInt8, value: UInt8) {
-        try? transport.write(Proto.metric(index: index, value: value))
-        _ = transport.read(timeout: 0.15)
+        send(Proto.metric(index: index, value: value))
     }
 
     func sendVolume(_ level: UInt8) {
@@ -183,30 +224,13 @@ final class Keyboard {
 
     // MARK: - Built-in icons / flash actions
 
-    /// Select one of the built-in icon glyphs on a numpad button.
-    func setIcon(button: Int, variant: Int) {
-        try? transport.write(Proto.iconSelectPrefix)
-        _ = transport.read(timeout: 0.2)
-        try? transport.write(Proto.iconSelect(iid: Proto.iconID(button: button, variant: variant)))
-        drainIconReply()
-    }
-
-    private func drainIconReply() {
-        while let p = transport.read(timeout: 0.2) {
-            if p[0] == 0x01 { break }
-            if p.count >= 5 && p[4] == 0x00 { break }
-        }
-    }
 
     /// Store a host action in the keyboard flash slots. `command` is what the
     /// Windows software would run when the button is pressed; the flash write
     /// also arms the button's event reporting (byte 42), which the daemon
     /// relies on.
     func writeAction(button: Int, command: String, type: UInt8 = 0x04) {
-        try? transport.write(Proto.actionSlot(button: button))
-        _ = transport.read(timeout: 0.2)
-        try? transport.write(Proto.actionData(command, type: type))
-        _ = transport.read(timeout: 0.2)
+        send(Proto.actionData(button: button, command, type: type))
     }
 
     /// Replace the keyboard's own D1–D4 actions with a no-op. Without this the
@@ -223,112 +247,215 @@ final class Keyboard {
     static let iconW = 72, iconH = 72
     static let mainW = 240, mainH = 204
 
-    /// Transfer response layout (protocol doc §6.4/§6.5):
-    /// `aa 55 10 fa <size lo> <size mid> <size hi> ... [fe]` — the byte count
-    /// received so far is a 3-byte little-endian value at offset 4, and the
-    /// final ack carries 0xfe.
-    private func transferAck(_ r: [UInt8]) -> (ok: Bool, received: Int, complete: Bool)? {
-        guard r.count >= 10, r[0] == 0xAA, r[1] == 0x55, r[2] == 0x10 else { return nil }
-        let received = Int(r[4]) | (Int(r[5]) << 8) | (Int(r[6]) << 16)
-        return (r[3] == 0xFA, received, r[9] == 0xFE)
-    }
-
-    /// `aa 55 21 <target>` then `aa 55 22 00`, as SDKDLL's StartPicUpdate does
-    /// (target 0x03 = dial image, 0x04 = display keys). Both must answer `fa`.
-    /// This only selects the target — it does not erase anything.
+    /// `aa 55 21 <target>` then `aa 55 22 00`, as SDKDLL's `StartPicUpdate`
+    /// does (`FUN_1000bf30` + `FUN_1000c100`, target 0x03 = dial, 0x04 =
+    /// display keys). `21` must answer `fa`; `22` must answer `fa` and echo
+    /// `target` at byte 4.
     private func selectTarget(_ target: UInt8) -> Bool {
-        for step in [Proto.destSelect(dest: target), Proto.destQuery] {
-            var ok = false
-            for _ in 0..<40 {
-                try? transport.setFeature(step)
-                usleep(80_000)
+        for attempt in 0..<2 {
+            var selectOk = false
+            for _ in 0..<200 {
+                guard (try? transport.setFeature(Proto.destSelect(dest: target))) != nil else { return false }
+                usleep(1_000)
                 let r = transport.getFeature()
-                if r.count >= 4, r[0] == 0xAA, r[1] == 0x55, r[2] == step[2], r[3] == 0xFA { ok = true; break }
-                usleep(120_000)
+                usleep(1_000)
+                if r.count >= 4, r[0] == 0xAA, r[1] == 0x55, r[2] == 0x21 {
+                    if r[3] == 0xFA { selectOk = true; break }
+                    if r[3] == 0xFE { break }
+                }
+                usleep(10_000)
             }
-            if !ok { return false }
+            guard selectOk else { continue }
+
+            var queryOk = false
+            for _ in 0..<200 {
+                guard (try? transport.setFeature(Proto.destQuery)) != nil else { return false }
+                usleep(1_000)
+                let r = transport.getFeature()
+                usleep(1_000)
+                if r.count >= 5, r[0] == 0xAA, r[1] == 0x55, r[2] == 0x22 {
+                    if r[3] == 0xFA, r[4] == target { queryOk = true; break }
+                    if r[3] == 0xFE { break }
+                }
+                usleep(10_000)
+            }
+            if queryOk { return true }
+            if attempt == 0 { usleep(20_000) }
         }
-        return true
+        return false
     }
 
-    /// Send the upload descriptor until the keyboard accepts it.
+    /// Send the upload descriptor until the keyboard accepts it (`FUN_1000c2a0`).
     ///
-    /// SDKDLL (`fcn.1000c2a0`) **re-sends the descriptor on every `fb`
-    /// ("busy") reply** and checks again ~0.3 s later: while the keyboard
-    /// erases the old picture it answers `fb`, and the next send after it is
-    /// ready gets `fa`. Sending once and waiting (what this code used to do)
-    /// only succeeded on the next full retry, 15–50 s later. `fe` means the
-    /// request itself was rejected, so stop.
+    /// SDKDLL re-sends the descriptor on every `fb` ("busy") reply (~230 ms
+    /// cycle: 110 ms before read, 120 ms before retry) while the keyboard
+    /// erases the old picture, until `fa` (accepted) or `fe` (rejected).
     private func descriptorAccepted(_ descriptor: [UInt8], timeout: Double,
                                     progress: ((Double) -> Void)?) -> Bool {
         let start = Date()
         while Date().timeIntervalSince(start) < timeout {
             // A failed write means the keyboard is gone: nothing to wait for.
             guard (try? transport.setFeature(descriptor)) != nil else { return false }
-            usleep(150_000)
+            usleep(110_000)
             let r = transport.getFeature()
             if r.count >= 4, r[0] == 0xAA, r[1] == 0x55, r[2] == 0x10 {
                 if r[3] == 0xFA { return true }
                 if r[3] == 0xFE { return false }
             }
             progress?(Date().timeIntervalSince(start))
-            usleep(150_000)
+            usleep(120_000)
         }
         return false
     }
 
-    /// Stream the image chunks, following the running byte count the device
-    /// reports. Never exits early while the keyboard is there: an abandoned
-    /// transfer leaves it waiting for data. A failed write (unplugged) ends
-    /// it, and so do 600 answers in a row that do not move it forward.
-    private func streamChunks(_ image: [UInt8], range: ClosedRange<Int> = 52...97,
+    /// Stream 64-byte image chunks mirroring SDKDLL (`FUN_1000c710` +
+    /// `FUN_1000cad0`): 1 ms before `getFeature` and 2 ms after (skipped on
+    /// fast-ACK `0xFC`), adaptive backoff on `0xFB`, and a commit wait on the
+    /// final chunk where the keyboard echoes the 16-bit checksum (bytes 7–8)
+    /// and `0xFA` at byte 9.
+    private func streamChunks(_ image: [UInt8], expectedChecksum: UInt16,
+                              range: ClosedRange<Int> = 52...97,
                               progress: ((Int) -> Void)?) -> Bool {
         let total = image.count
-        var offset = 0
-        var stalls = 0
+        let chunkCount = (total + 63) / 64
+        guard chunkCount > 0 else { return false }
         let span = Double(range.upperBound - range.lowerBound)
-        while offset < total {
+
+        for chunkIndex in 0..<chunkCount {
+            let offset = chunkIndex * 64
             let end = min(offset + 64, total)
             var chunk = Array(image[offset..<end])
             if chunk.count < 64 { chunk.append(contentsOf: [UInt8](repeating: 0, count: 64 - chunk.count)) }
-            guard (try? transport.setFeature(chunk)) != nil else { return false }
-            usleep(30_000)
-            let r = transport.getFeature()
-            guard let ack = transferAck(r) else {
-                // No answer at all (an unplugged keyboard returns nothing):
-                // counts as a stall, or this would spin for ever.
-                stalls += 1
-                if stalls > 600 { return false }
-                continue
+
+            let isFirst = chunkIndex == 0
+            let isLast = chunkIndex == chunkCount - 1
+            let maxAttempts = (isFirst || isLast) ? 800 : 600
+            var backoffUs: useconds_t = 1_000
+            var feRetries = 0
+            var attempts = 0
+            var accepted = false
+
+            while attempts < maxAttempts {
+                let preUs: useconds_t
+                let postUs: useconds_t
+                if isFirst {
+                    preUs = backoffUs
+                    postUs = backoffUs
+                } else if isLast {
+                    if attempts == 0 {
+                        let commitUs = useconds_t((total >> 16) * 600_000 + 610_000)
+                        preUs = commitUs
+                        postUs = commitUs
+                    } else {
+                        preUs = backoffUs + 4_000
+                        postUs = preUs
+                    }
+                } else {
+                    preUs = 1_000
+                    postUs = 2_000
+                }
+
+                guard (try? transport.setFeature(chunk)) != nil else { return false }
+                usleep(preUs)
+                let r = transport.getFeature()
+
+                guard let ack = Proto.parseTransferAck(r) else {
+                    usleep(postUs)
+                    attempts += 1
+                    continue
+                }
+
+                if ack.isFastOk {
+                    // 0xFC: fast ACK — SDKDLL skips the post-read sleep.
+                    accepted = true
+                    break
+                } else if ack.isBusy {
+                    if backoffUs < 200_000 { backoffUs += 1_000 }
+                    usleep(postUs)
+                    attempts += 1
+                } else if ack.isError {
+                    if !isLast { return false }
+                    feRetries += 1
+                    if feRetries > 10 {
+                        try? transport.setFeature(Proto.deviceReset())
+                        return false
+                    }
+                    usleep(50_000)
+                    attempts += 1
+                } else if ack.isOk {
+                    if ack.received > end { return false }
+                    if ack.received == end {
+                        if isLast {
+                            usleep(postUs)
+                            return ack.isCommitted(expectedChecksum: expectedChecksum)
+                        }
+                        usleep(postUs)
+                        accepted = true
+                        break
+                    }
+                    // Device has not advanced past this chunk yet: resend.
+                    usleep(postUs)
+                    attempts += 2
+                } else {
+                    usleep(postUs)
+                    attempts += 1
+                }
             }
-            if ack.ok, ack.received > offset {
-                offset = ack.received
-                stalls = 0
-                progress?(range.lowerBound + Int(Double(min(offset, total)) * span / Double(total)))
-                if ack.complete { break }
-            } else {
-                stalls += 1
-                if stalls > 600 { return false }   // resend the same chunk on fb
+
+            guard accepted else { return false }
+            progress?(range.lowerBound + Int(Double(end) * span / Double(total)))
+        }
+
+        return true
+    }
+
+    /// Run SDKDLL's `StartPicUpdate` sequence (`FUN_1000cfc0`): select target,
+    /// send descriptor until accepted, stream chunks; if the chunk transfer
+    /// fails, send `1d 00` (`FUN_1000a1c0`) and retry once.
+    private func runPicUpdate(target: UInt8, image: [UInt8], profile: UInt8, ledno: UInt8,
+                              descriptorRange: ClosedRange<Int>, chunkRange: ClosedRange<Int>,
+                              selectError: String, refusedError: String, interruptedError: String,
+                              progress: ((Int) -> Void)?) throws {
+        let (payload, checksum) = Proto.prepareImagePayload(image)
+        let descriptor = Proto.uploadDescriptor(size: payload.count, checksum: checksum,
+                                                profile: profile, ledno: ledno)
+        let descStart = descriptorRange.lowerBound
+        let descSpan = Double(descriptorRange.upperBound - descStart)
+
+        for attempt in 0..<2 {
+            guard selectTarget(target) else {
+                if attempt > 0 { try? transport.write(Proto.picCancel); _ = transport.read(timeout: 0.6) }
+                throw NSError(domain: "everest", code: 2, userInfo: [NSLocalizedDescriptionKey: selectError])
+            }
+            if attempt == 0 { progress?(descStart) }
+
+            let accepted = descriptorAccepted(descriptor, timeout: 90) { t in
+                progress?(descStart + Int(descSpan * (1 - exp(-t / 8))))
+            }
+            guard accepted else {
+                throw NSError(domain: "everest", code: 2, userInfo: [NSLocalizedDescriptionKey: refusedError])
+            }
+            progress?(chunkRange.lowerBound)
+
+            if streamChunks(payload, expectedChecksum: checksum, range: chunkRange, progress: progress) {
+                return
+            }
+
+            // Failed transfer: send `1d 00` and retry once (SDKDLL `FUN_1000cfc0`).
+            try? transport.write(Proto.picCancel)
+            _ = transport.read(timeout: 0.6)
+            if attempt == 1 {
+                throw NSError(domain: "everest", code: 2, userInfo: [NSLocalizedDescriptionKey: interruptedError])
             }
         }
-        // The final ack carries 0xfe once the flash commit is done.
-        for _ in 0..<40 {
-            usleep(100_000)
-            if let ack = transferAck(transport.getFeature()), ack.complete { return true }
-        }
-        return offset >= total
     }
 
     /// Upload a 72×72 image to a display key (D1…D4 = 0…3).
     ///
-    /// The sequence is SDKDLL's `StartPicUpdate`: select the key target,
-    /// confirm it, send the descriptor until accepted, stream the chunks.
-    /// Descriptor: `aa 55 10 <size:3 LE> <chk:2 LE> 00 00 02 <slot> <key 0…3>`.
-    /// The key index is 0-based, and the keyboard erases the old picture
-    /// itself — there is no host-side erase.
-    ///
-    /// Progress: 0–50 preparing (time-based, the keyboard reports nothing),
-    /// 52–97 transfer, 100 done.
+    /// Mirrors SDKDLL's `StartPicUpdate` (`FUN_1000cfc0`): select target 0x04,
+    /// confirm it, patch checksum 0 if needed, send the descriptor until `fa`,
+    /// stream the 64-byte chunks, and verify the final commit ACK (`r[9] == fa`
+    /// and checksum match).
     func uploadIcon(button: Int, image: [UInt8], slot: Int = 1, progress: ((Int) -> Void)? = nil) throws {
         let expected = Keyboard.iconW * Keyboard.iconH * 2
         guard image.count == expected else {
@@ -345,45 +472,19 @@ final class Keyboard {
         FlashBusy.set()
         defer { FlashBusy.clear() }
 
-        // The flash session wants the vendor channel awake.
-        try transport.write(Proto.reinit)
-        _ = transport.read(timeout: 0.5)
-        for _ in 0..<3 {
-            try transport.write(Proto.keepalive)
-            _ = transport.read(timeout: 0.3)
-            usleep(50_000)
-        }
         progress?(2)
-
-        guard selectTarget(0x04) else {
-            throw NSError(domain: "everest", code: 2,
-                          userInfo: [NSLocalizedDescriptionKey: tr("keyboardError.selectTarget")])
-        }
-        progress?(5)
-
-        var chk: UInt16 = 0
-        for b in image { chk &+= UInt16(b) }
-        let descriptor = Proto.uploadDescriptor(size: image.count, checksum: chk,
-                                                profile: UInt8(slot), ledno: UInt8(button))
-        // Time-based progress while the keyboard prepares the slot: eases
-        // toward 50 and never claims more.
-        let accepted = descriptorAccepted(descriptor, timeout: 90) { t in
-            progress?(5 + Int(45 * (1 - exp(-t / 8))))
-        }
-        guard accepted else {
-            throw NSError(domain: "everest", code: 2,
-                          userInfo: [NSLocalizedDescriptionKey: tr("keyboardError.refused")])
-        }
-        progress?(52)
-        guard streamChunks(image, range: 52...97, progress: progress) else {
-            throw NSError(domain: "everest", code: 2,
-                          userInfo: [NSLocalizedDescriptionKey: tr("keyboardError.interrupted")])
-        }
-        // Numpad refresh signal on the interrupt channel.
-        try? transport.write(Proto.keepalive)
-        for _ in 0..<20 {
-            if let p = transport.read(timeout: 0.2), p.count >= 2, p[0] == 0xFF, p[1] == 0xAA { break }
-        }
+        try runPicUpdate(
+            target: 0x04,
+            image: image,
+            profile: UInt8(slot),
+            ledno: UInt8(button),
+            descriptorRange: 5...50,
+            chunkRange: 52...97,
+            selectError: tr("keyboardError.selectTarget"),
+            refusedError: tr("keyboardError.refused"),
+            interruptedError: tr("keyboardError.interrupted"),
+            progress: progress
+        )
         progress?(100)
     }
 
@@ -397,51 +498,32 @@ final class Keyboard {
         FlashBusy.set()
         defer { FlashBusy.clear() }
         setMainMode(.image)
-        var chk: UInt16 = 0
-        for b in image { chk &+= UInt16(b) }
-        let desc = Proto.uploadDescriptor(size: image.count, checksum: chk, profile: 1, ledno: 0)
-        // The device often refuses the first descriptors; resend it between
-        // polls (the Windows capture shows the same) and retry the handshake.
-        var accepted = false
-        for _ in 0..<6 {
-            try? transport.setFeature(Proto.destSelect(dest: 0x03))
-            usleep(150_000)
-            _ = transport.getFeature()
-            try? transport.setFeature(Proto.destQuery)
-            usleep(150_000)
-            _ = transport.getFeature()
-            for _ in 0..<5 {
-                try? transport.setFeature(desc)
-                usleep(200_000)
-                let r = transport.getFeature()
-                if r.count >= 4 && r[2] == 0x10 && r[3] == 0xFA { accepted = true; break }
-            }
-            if accepted { break }
-        }
-        guard accepted else {
-            throw NSError(domain: "everest", code: 2,
-                          userInfo: [NSLocalizedDescriptionKey: tr("keyboardError.dialRefused")])
-        }
-        progress?(5)
-        guard streamChunks(image, progress: progress) else {
-            throw NSError(domain: "everest", code: 2,
-                          userInfo: [NSLocalizedDescriptionKey: tr("keyboardError.dialIncomplete")])
-        }
+        try runPicUpdate(
+            target: 0x03,
+            image: image,
+            profile: 1,
+            ledno: 0,
+            descriptorRange: 2...15,
+            chunkRange: 16...98,
+            selectError: tr("keyboardError.dialRefused"),
+            refusedError: tr("keyboardError.dialRefused"),
+            interruptedError: tr("keyboardError.dialIncomplete"),
+            progress: progress
+        )
+        progress?(100)
     }
 
     // MARK: - Recovery
 
-    /// Clear a wedged flash session: the SDK's device reset plus the picture
-    /// resets, then bring the vendor channel back up.
+    /// Clear a wedged flash session: the SDK's device reset (`aa 55 7f`),
+    /// then bring the vendor channel back up. Nothing is erased: this used to
+    /// add ResetFlash(bAll: true) — the factory reset of all five profiles —
+    /// and a picture reset of profile 1, each with 0.5 s where SDKDLL allows
+    /// 12 s and 5 s.
     func recover() {
         try? transport.setFeature(Proto.deviceReset())
-        usleep(100_000)
-        try? transport.write(Proto.resetFlash(0x01))
-        _ = transport.read(timeout: 0.5)
-        try? transport.write(Proto.resetDockPic(0x01))
-        _ = transport.read(timeout: 0.5)
-        try? transport.write(Proto.resetNumpadPics(0x0F))
-        _ = transport.read(timeout: 0.5)
+        usleep(500_000)
+        transport.flush()
         try? transport.write(Proto.reinit)
         _ = transport.read(timeout: 0.5)
     }

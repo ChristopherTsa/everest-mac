@@ -191,15 +191,23 @@ struct FirmwareLighting: Codable, Equatable {
 extension Keyboard {
     /// Active profile (1…5) from the `11 00` firmware info reply
     /// (FWInfo.currentlyProfileIndex at byte 10).
-    func currentProfile() -> UInt8 {
-        transport.flush()
-        try? transport.write(Proto.packet([0x11, 0x00]))
-        let deadline = Date().addingTimeInterval(0.6)
-        while Date() < deadline {
-            guard let r = transport.read(timeout: 0.3) else { break }
-            if r[0] == 0x11, r[1] == 0x00, r.count > 10, (1...5).contains(r[10]) { return r[10] }
+    /// Falls back to 1 when the reply is lost; anything that writes to a
+    /// profile should use `knownProfile()` and stop on nil instead.
+    func currentProfile() -> UInt8 { knownProfile() ?? 1 }
+
+    /// The active profile, or nil when the keyboard did not answer (the
+    /// daemon's own `11 00` polling can take the reply).
+    func knownProfile() -> UInt8? {
+        for _ in 0..<2 {
+            transport.flush()
+            try? transport.write(Proto.packet([0x11, 0x00]))
+            let deadline = Date().addingTimeInterval(0.6)
+            while Date() < deadline {
+                guard let r = transport.read(timeout: 0.3) else { break }
+                if r[0] == 0x11, r[1] == 0x00, r.count > 10, (1...5).contains(r[10]) { return r[10] }
+            }
         }
-        return 1
+        return nil
     }
 
     /// The active lighting slot (`11 00` byte 11).
@@ -211,18 +219,32 @@ extension Keyboard {
 
     /// Apply a built-in effect the way Base Camp does. `save` commits the
     /// slot to flash so it survives a replug.
-    func apply(_ lighting: FirmwareLighting, save: Bool = true, switchSlot: Bool = true) {
+    /// `profile`: the profile to write to; nil asks the keyboard, which can
+    /// lose the reply to the daemon's polling and then falls back to 1.
+    func apply(_ lighting: FirmwareLighting, save: Bool = true, switchSlot: Bool = true, profile: UInt8? = nil) {
         let slot = lighting.effect.slot
-        if switchSlot {
-            let profile = currentProfile()
+        if switchSlot, let profile = profile ?? knownProfile() {
             send(FirmwareLighting.switchProfile(profile, slot: slot))
         }
         send(lighting.packet())
         if save { send(FirmwareLighting.saveFlash(slot: slot)) }
     }
 
-    func send(_ packet: [UInt8], wait: TimeInterval = 0.25) {
-        try? transport.write(packet)
-        _ = transport.read(timeout: wait)
+    /// SDKDLL's `FUN_1000be60`: write, then wait for the reply that echoes
+    /// the command's first 4 bytes (the daemon's `11 00` / `11 14` polls
+    /// share the channel and are skipped), up to the timeout SDKDLL gives
+    /// that command; `ff aa` is the keyboard refusing it. Returns the reply,
+    /// nil on refusal or timeout. `wait` only lengthens the timeout.
+    @discardableResult
+    func send(_ packet: [UInt8], wait: TimeInterval = 0) -> [UInt8]? {
+        guard (try? transport.write(packet)) != nil else { return nil }
+        let deadline = Date().addingTimeInterval(max(wait, Proto.replyTimeout(for: packet)))
+        let head = Array(packet.prefix(4))
+        while Date() < deadline {
+            guard let r = transport.read(timeout: max(0.02, deadline.timeIntervalSinceNow)) else { return nil }
+            if r.count >= 2, r[0] == 0xFF, r[1] == 0xAA { return nil }
+            if r.count >= 4, Array(r.prefix(4)) == head { return r }
+        }
+        return nil
     }
 }
