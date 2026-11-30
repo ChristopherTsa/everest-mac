@@ -68,10 +68,30 @@ final class Keyboard {
     /// The answer to command `0x11 <cmd>`. The keyboard sends every answer to
     /// every program that has the HID device open (the daemon's keep-alives
     /// included), so the next packet is not necessarily the one asked for.
+    /// Key and dial event reports (`01 …`, D1–D4 presses) that arrived
+    /// while a command waited for its reply: kept for the daemon's loop
+    /// (`takeHeldEvent`) instead of being dropped with the other packets.
+    private var heldEvents: [[UInt8]] = []
+
+    /// The next packet that is not an event report, holding events aside.
+    func readPacket(timeout: TimeInterval) -> [UInt8]? {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            guard let p = transport.read(timeout: max(0.01, deadline.timeIntervalSinceNow)) else { return nil }
+            guard p.first == 0x01 else { return p }
+            if heldEvents.count < 64 { heldEvents.append(p) }
+        } while Date() < deadline
+        return nil
+    }
+
+    func takeHeldEvent() -> [UInt8]? {
+        heldEvents.isEmpty ? nil : heldEvents.removeFirst()
+    }
+
     func waitReply(_ cmd: UInt8, timeout: TimeInterval) -> [UInt8]? {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            guard let p = transport.read(timeout: max(0.05, deadline.timeIntervalSinceNow)) else { return nil }
+            guard let p = readPacket(timeout: max(0.05, deadline.timeIntervalSinceNow)) else { return nil }
             if p.count > 1, p[0] == 0x11, p[1] == cmd { return p }
         }
         return nil
@@ -85,7 +105,7 @@ final class Keyboard {
         // The `11 12` answer carries the layout code at byte 4 (GetFWLayout).
         if let p = waitReply(0x12, timeout: 0.6), p.count > 4 { layoutCode = Int(p[4]) }
         try? transport.write(Proto.keepalive)
-        _ = transport.read(timeout: 0.3)
+        _ = readPacket(timeout: 0.3)
         transport.flush()
     }
 
@@ -96,7 +116,7 @@ final class Keyboard {
         try? transport.write(Proto.keepalive)
         let deadline = Date().addingTimeInterval(1.0)
         while Date() < deadline {
-            guard let p = transport.read(timeout: 0.4) else { return nil }
+            guard let p = readPacket(timeout: 0.4) else { return nil }
             if p[0] == 0x11 && p.count > 3 && p[1] == 0x14 && p[3] == 0x00 { return DeviceState(raw: p) }
             // 0x01 = button/key event, 0xff 0xaa = display refreshed
         }
@@ -111,14 +131,14 @@ final class Keyboard {
         let c = cal.dateComponents([.month, .day, .hour, .minute, .second], from: date)
         let hour = c.hour ?? 0
         try? transport.write(Proto.timeAnnounce)
-        _ = transport.read(timeout: 0.3)
+        _ = readPacket(timeout: 0.3)
         try? transport.write(Proto.timeOpen)
-        _ = transport.read(timeout: 0.3)
+        _ = readPacket(timeout: 0.3)
         try? transport.write(Proto.timeSet(month: UInt8(c.month ?? 1), day: UInt8(c.day ?? 1),
                                            hour: UInt8(hour), minute: UInt8(c.minute ?? 0),
                                            second: UInt8(c.second ?? 0), style: style,
                                            twelveHour: twelveHour))
-        _ = transport.read(timeout: 0.3)
+        _ = readPacket(timeout: 0.3)
     }
 
     // MARK: - Main display
@@ -227,7 +247,7 @@ final class Keyboard {
         try? transport.write(Proto.settingRead(sub))
         let deadline = Date().addingTimeInterval(0.8)
         while Date() < deadline {
-            guard let r = transport.read(timeout: max(0.05, deadline.timeIntervalSinceNow)) else { return nil }
+            guard let r = readPacket(timeout: max(0.05, deadline.timeIntervalSinceNow)) else { return nil }
             if let val = Proto.settingReplyValue(in: r, sub: sub) { return val }
         }
         return nil
@@ -316,7 +336,7 @@ final class Keyboard {
 
     func sendVolume(_ level: UInt8) {
         try? transport.write(Proto.volume(level: level))
-        _ = transport.read(timeout: 0.15)
+        _ = readPacket(timeout: 0.15)
     }
 
     // MARK: - Built-in icons / flash actions
@@ -521,7 +541,7 @@ final class Keyboard {
 
         for attempt in 0..<2 {
             guard selectTarget(target) else {
-                if attempt > 0 { try? transport.write(Proto.picCancel); _ = transport.read(timeout: 0.6) }
+                if attempt > 0 { try? transport.write(Proto.picCancel); _ = readPacket(timeout: 0.6) }
                 throw NSError(domain: "everest", code: 2, userInfo: [NSLocalizedDescriptionKey: selectError])
             }
             if attempt == 0 { progress?(descStart) }
@@ -540,7 +560,7 @@ final class Keyboard {
 
             // Failed transfer: send `1d 00` and retry once (SDKDLL `FUN_1000cfc0`).
             try? transport.write(Proto.picCancel)
-            _ = transport.read(timeout: 0.6)
+            _ = readPacket(timeout: 0.6)
             if attempt == 1 {
                 throw NSError(domain: "everest", code: 2, userInfo: [NSLocalizedDescriptionKey: interruptedError])
             }
@@ -622,7 +642,7 @@ final class Keyboard {
         usleep(500_000)
         transport.flush()
         try? transport.write(Proto.reinit)
-        _ = transport.read(timeout: 0.5)
+        _ = readPacket(timeout: 0.5)
     }
 
     // MARK: - Firmware key remap
@@ -635,7 +655,7 @@ final class Keyboard {
         } else {
             try? transport.write(Proto.remapKey(key, to: newKey))
         }
-        _ = transport.read(timeout: 0.5)
+        _ = readPacket(timeout: 0.5)
     }
 
 }

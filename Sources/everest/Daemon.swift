@@ -486,8 +486,9 @@ enum Daemon {
                 }
             }
 
-            // Drain everything the keyboard has to say.
-            while let packet = kb.transport.read(timeout: 0.05) {
+            // Drain everything the keyboard has to say, key presses that
+            // came in while a command waited for its reply first.
+            while let packet = kb.takeHeldEvent() ?? kb.transport.read(timeout: 0.05) {
                 if verbose {
                     stderr("rx \(packet.prefix(16).map { String(format: "%02x", $0) }.joined(separator: " "))")
                 }

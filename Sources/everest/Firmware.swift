@@ -203,7 +203,7 @@ extension Keyboard {
             try? transport.write(Proto.packet([0x11, 0x00]))
             let deadline = Date().addingTimeInterval(0.6)
             while Date() < deadline {
-                guard let r = transport.read(timeout: 0.3) else { break }
+                guard let r = readPacket(timeout: 0.3) else { break }
                 if r[0] == 0x11, r[1] == 0x00, r.count > 10, (1...5).contains(r[10]) { return r[10] }
             }
         }
@@ -244,7 +244,7 @@ extension Keyboard {
         let deadline = Date().addingTimeInterval(max(wait, Proto.replyTimeout(for: packet)))
         let head = Array(packet.prefix(4))
         while Date() < deadline {
-            guard let r = transport.read(timeout: max(0.02, deadline.timeIntervalSinceNow)) else { return nil }
+            guard let r = readPacket(timeout: max(0.02, deadline.timeIntervalSinceNow)) else { return nil }
             if r.count >= 2, r[0] == 0xFF, r[1] == 0xAA { return nil }
             if r.count >= 4, Array(r.prefix(4)) == head { return r }
         }
