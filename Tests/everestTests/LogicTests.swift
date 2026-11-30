@@ -458,6 +458,69 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(DialVolume.preset(for: 1, up: false), 1, "never above 1")
     }
 
+    func testNowPlayingAnswer() {
+        let t = NowPlaying.parse("spotify:track:4uLU6hMCjMI75M1A2tKUQC\nhttps://i.scdn.co/image/ab67616d0000b273abc")
+        XCTAssertEqual(t?.id, "spotify:track:4uLU6hMCjMI75M1A2tKUQC")
+        XCTAssertEqual(t?.artworkURL?.host, "i.scdn.co")
+        XCTAssertNil(NowPlaying.parse(""), "stopped or not running")
+        XCTAssertNil(NowPlaying.parse("spotify:ad:000\nhttps://i.scdn.co/image/x"), "ads keep the picture")
+        let local = NowPlaying.parse("spotify:local:Artist:Album:Song:200\n\nSong\nArtist")
+        XCTAssertNil(local?.artworkURL, "local file: no cover, its title is shown")
+        XCTAssertEqual(local?.name, "Song")
+        XCTAssertEqual(local?.artist, "Artist")
+        XCTAssertNil(NowPlaying.parse("spotify:track:1\nhttp://example.com/a.jpg")?.artworkURL, "https only")
+        let full = NowPlaying.parse("spotify:track:1\nhttps://i.scdn.co/image/a\nBlinding Lights\nThe Weeknd")
+        XCTAssertEqual(full?.name, "Blinding Lights")
+        XCTAssertEqual(full?.artist, "The Weeknd")
+    }
+
+    func testSpotifyCommands() {
+        XCTAssertEqual(NowPlaying.spotifyURI("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc"),
+                       "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M")
+        XCTAssertEqual(NowPlaying.spotifyURI("https://open.spotify.com/intl-fr/album/4aawyAB9vmqN3uQ7FjRGTy"),
+                       "spotify:album:4aawyAB9vmqN3uQ7FjRGTy")
+        XCTAssertEqual(NowPlaying.spotifyURI(" spotify:track:4uLU6hMCjMI75M1A2tKUQC "), "spotify:track:4uLU6hMCjMI75M1A2tKUQC")
+        XCTAssertNil(NowPlaying.spotifyURI("spotify:track:x\" to quit"), "nothing that could leave the AppleScript string")
+        XCTAssertNil(NowPlaying.spotifyURI("https://example.com/playlist/1"))
+        XCTAssertEqual(NowPlaying.script(for: "playpause"), "tell application id \"com.spotify.client\" to playpause")
+        XCTAssertEqual(NowPlaying.script(for: "shuffle"),
+                       "tell application id \"com.spotify.client\" to set shuffling to not shuffling")
+        XCTAssertEqual(NowPlaying.script(for: "play:spotify:playlist:abc"),
+                       "tell application id \"com.spotify.client\" to play track \"spotify:playlist:abc\"")
+        XCTAssertNil(NowPlaying.script(for: "play:"), "play needs a URI")
+        XCTAssertNil(NowPlaying.script(for: "bogus"))
+        // Volume, as Base Camp's Spotify volume commands.
+        XCTAssertEqual(NowPlaying.command("volumeup")?.1, "10", "default step")
+        XCTAssertEqual(NowPlaying.command("volumedown:5")?.1, "5")
+        XCTAssertEqual(NowPlaying.command("volume:0")?.1, "0")
+        XCTAssertNil(NowPlaying.command("volumeup:0"), "a step of 0 does nothing")
+        XCTAssertNil(NowPlaying.command("volume:101"))
+        XCTAssertNil(NowPlaying.command("volume:abc"))
+        XCTAssertNil(NowPlaying.command("mute:3"))
+        XCTAssertEqual(NowPlaying.script(for: "volume:40"),
+                       "tell application id \"com.spotify.client\" to set sound volume to 40")
+        XCTAssertEqual(NowPlaying.script(for: "mute", muteTo: 35),
+                       "tell application id \"com.spotify.client\" to set sound volume to 35")
+        XCTAssertTrue(NowPlaying.script(for: "volumeup:15")?.contains("(sound volume) + 15") == true)
+        XCTAssertTrue(NowPlaying.script(for: "volumedown")?.contains("(sound volume) - 10") == true)
+    }
+
+    func testUnknownNowPlayingStyleShowsTheCover() throws {
+        let b = try JSONDecoder().decode(ButtonConfig.self, from: Data(#"""
+            {"action":{"type":"spotify","value":"playpause"},"nowPlaying":true,"nowPlayingStyle":"somethingElse"}
+            """#.utf8))
+        XCTAssertEqual(b.nowPlayingStyle, .cover)
+    }
+
+    func testNowPlayingPicturesDraw() {
+        let t = NowPlaying.Track(id: "spotify:track:1", artworkURL: nil, name: "Bohemian Rhapsody", artist: "Queen")
+        for style in NowPlaying.Style.allCases {
+            let image = NowPlaying.render(style, track: t, cover: nil)
+            XCTAssertEqual(image?.width, NowPlaying.side, style.rawValue)
+            XCTAssertNotNil(image.flatMap { try? ImageTools.rgb565(image: $0, width: Keyboard.iconW, height: Keyboard.iconH) })
+        }
+    }
+
     func testMediaKeyEventData() {
         // NX_KEYTYPE_PLAY = 16: what the DialVolume tap decodes back.
         XCTAssertEqual(ActionRunner.mediaKeyData(16, down: true), 0x0010_0A00)

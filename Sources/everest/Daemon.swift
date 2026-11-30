@@ -347,6 +347,12 @@ enum Daemon {
         var lastBrightnessRead = Date.distantPast
         var wasOnBrightnessMenu = false
         var lastDialBrightness: Int?
+        // D keys showing the cover of the track Spotify plays.
+        var lastNowPlayingPoll = Date.distantPast
+        var playing: NowPlaying.Track?
+        var playingSince = Date()
+        var coverOnKey: [Int: String] = [:]   // profile * 10 + key → track id
+        var nowPlayingError: Int?
 
         log("listening — \(cfg.buttons(for: profile).enumerated().map { "D\($0.offset + 1): \($0.element.name ?? $0.element.action.type.rawValue)" }.joined(separator: ", "))")
 
@@ -612,6 +618,77 @@ enum Daemon {
                 }
             }
             wasOnBrightnessMenu = onBrightness
+
+            // As Base Camp's Spotify "Display on key" option: the key's
+            // picture follows the track (cover, title, artist…). It is
+            // written to the key's flash, so only once the track has played
+            // 4 s (skipping through tracks writes nothing), once per track,
+            // style and key, and only on the active profile (another
+            // profile's keys follow when it becomes active).
+            // A key that stopped following Spotify (option off, another
+            // picture chosen) has to be sent the track again when it follows
+            // it once more, even during the same track.
+            coverOnKey = coverOnKey.filter { slot, _ in
+                cfg.profileIndex(slot / 10).map { i in
+                    let k = slot % 10
+                    return k < cfg.profiles[i].buttons.count && cfg.profiles[i].buttons[k].nowPlaying == true
+                } ?? false
+            }
+            if !NightMode.active, cfg.profiles.contains(where: { $0.buttons.contains { $0.nowPlaying == true } }) {
+                if now.timeIntervalSince(lastNowPlayingPoll) >= 3 {
+                    lastNowPlayingPoll = now
+                    let (track, error) = NowPlaying.current()
+                    if error != nowPlayingError {
+                        nowPlayingError = error
+                        if error == NowPlaying.notPermitted {
+                            log("now playing: Everest may not ask Spotify (System Settings › Privacy & Security › Automation)")
+                        } else if let error {
+                            log("now playing: Spotify did not answer (error \(error))")
+                        }
+                    }
+                    if error == nil, track != playing {
+                        playing = track
+                        playingSince = now
+                    }
+                }
+                let keys: [(index: Int, style: NowPlaying.Style)] = cfg.profileIndex(profile).map { i in
+                    cfg.profiles[i].buttons.enumerated().compactMap { k, b in
+                        k < 4 && b.nowPlaying == true ? (k, b.nowPlayingStyle ?? .cover) : nil
+                    }
+                } ?? []
+                // With or without its cover: a title shown after a failed
+                // download is replaced once a later try gets the cover.
+                func shown(_ track: NowPlaying.Track, _ style: NowPlaying.Style) -> String {
+                    let withCover = style.usesCover && NowPlaying.coverTrack == track.id
+                    return "\(track.id)|\(style.rawValue)|\(withCover ? 1 : 0)"
+                }
+                if let track = playing, now.timeIntervalSince(playingSince) >= 4 {
+                    let pending = keys.filter { coverOnKey[profile * 10 + $0.index] != shown(track, $0.style) }
+                    if !pending.isEmpty, pending.contains(where: { $0.style.usesCover }), !NowPlaying.coverSettled(track) {
+                        NowPlaying.fetchCover(track, log: log)
+                    } else if !pending.isEmpty {
+                        let cover = NowPlaying.cover(of: track)
+                        for key in pending {
+                            // Not tried again for this track if it fails: the
+                            // next track (or a reconnect) has another go.
+                            coverOnKey[profile * 10 + key.index] = shown(track, key.style)
+                            guard let image = NowPlaying.render(key.style, track: track, cover: cover),
+                                  let bytes = try? ImageTools.rgb565(image: image, width: Keyboard.iconW, height: Keyboard.iconH) else {
+                                log("D\(key.index + 1): track picture not drawn")
+                                continue
+                            }
+                            NowPlaying.savePreview(image, style: key.style)
+                            do {
+                                try kb.uploadIcon(button: key.index, image: bytes, slot: profile)
+                                log("D\(key.index + 1): \(key.style.rawValue) of the track Spotify plays")
+                            } catch {
+                                log("D\(key.index + 1): track picture not sent — \(error.localizedDescription)")
+                            }
+                        }
+                        lastReply = Date()
+                    }
+                }
+            }
 
             if now.timeIntervalSince(lastClock) >= 60 {
                 lastClock = now

@@ -674,6 +674,58 @@ extension Gui {
 }
 
 extension Gui {
+    /// `everest now-playing-sheet out.png [cover.jpg]` — every way a D key can
+    /// show the track Spotify plays, at the key's 72 px (dev aid).
+    @MainActor
+    static func nowPlayingSheet(to path: String, cover coverPath: String?) {
+        let cover: CGImage? = coverPath.flatMap { NSImage(contentsOfFile: $0)?.cgImage(forProposedRect: nil, context: nil, hints: nil) } ?? {
+            // A stand-in cover: a diagonal gradient.
+            guard let ctx = CGContext(data: nil, width: 300, height: 300, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let g = CGGradient(colorsSpace: nil, colors: [NSColor.systemPink.cgColor, NSColor.systemIndigo.cgColor] as CFArray,
+                                     locations: [0, 1]) else { return nil }
+            ctx.drawLinearGradient(g, start: .zero, end: CGPoint(x: 300, y: 300), options: [])
+            return ctx.makeImage()
+        }()
+        let tracks = [
+            NowPlaying.Track(id: "spotify:track:1", artworkURL: nil, name: "Blinding Lights", artist: "The Weeknd"),
+            NowPlaying.Track(id: "spotify:track:2", artworkURL: nil,
+                             name: "Bohemian Rhapsody - Remastered 2011", artist: "Queen"),
+        ]
+        var tiles: [(String, NSImage)] = []
+        for t in tracks {
+            for style in NowPlaying.Style.allCases {
+                guard let big = NowPlaying.render(style, track: t, cover: cover),
+                      let ctx = CGContext(data: nil, width: 72, height: 72, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { continue }
+                ctx.interpolationQuality = .high
+                ctx.draw(big, in: CGRect(x: 0, y: 0, width: 72, height: 72))
+                if let small = ctx.makeImage() { tiles.append((style.rawValue, NSImage(cgImage: small, size: NSSize(width: 72, height: 72)))) }
+            }
+        }
+        let sheet = LazyVGrid(columns: Array(repeating: GridItem(.fixed(150), spacing: 10), count: 5), spacing: 14) {
+            ForEach(Array(tiles.enumerated()), id: \.offset) { _, t in
+                VStack(spacing: 4) {
+                    Image(nsImage: t.1).resizable().interpolation(.none).frame(width: 144, height: 144)
+                    Text(t.0).font(.system(size: 11, weight: .medium)).foregroundStyle(.white).lineLimit(1)
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 5 * 160 + 32)
+        .background(Color(hex: 0x111216))
+        let renderer = ImageRenderer(content: sheet)
+        renderer.scale = 1
+        guard let img = renderer.nsImage, let tiff = img.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) else {
+            fail("could not render the sheet")
+        }
+        try? png.write(to: URL(fileURLWithPath: path))
+        print("Wrote \(path)")
+    }
+
     /// `everest layout-sheet out.png` — the keyboard drawn for several layouts.
     @MainActor
     static func layoutSheet(to path: String) {

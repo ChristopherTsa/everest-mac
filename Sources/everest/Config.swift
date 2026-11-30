@@ -7,6 +7,9 @@ enum ActionKind: String, Codable, CaseIterable {
     case profile
     /// Toggle night mode (`NightMode`): everything dark and muted, then back.
     case night
+    /// A Spotify command (`NowPlaying.Command`): "playpause", "next",
+    /// "previous", "shuffle", "repeat", or "play:" and a Spotify URI.
+    case spotify
     case noAction = "none"
 }
 
@@ -44,6 +47,11 @@ struct ButtonConfig: Codable {
     var action: ButtonAction
     /// DisplayPad keys only: a live value drawn instead of the picture.
     var live: LiveMetric? = nil
+    /// D1–D4 only: the picture follows the cover of the track Spotify plays
+    /// (`NowPlaying`, sent by the daemon).
+    var nowPlaying: Bool? = nil
+    /// What it shows of the track; nil = the cover.
+    var nowPlayingStyle: NowPlaying.Style? = nil
 }
 
 /// What the lighting page shows on launch.

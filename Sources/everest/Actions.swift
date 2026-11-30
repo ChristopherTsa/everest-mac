@@ -20,6 +20,7 @@ enum ActionRunner {
         case .profile:
             if let handler = profileHandler { handler(spec.value) } else { stderr("profile action: nobody to switch profiles here") }
         case .night: NightMode.toggle()
+        case .spotify: NowPlaying.run(spec.value)
         case .noAction: break
         }
     }

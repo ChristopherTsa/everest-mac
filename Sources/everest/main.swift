@@ -610,6 +610,8 @@ case "layout-sheet": MainActor.assumeIsolated { Gui.layoutSheet(to: rest.first ?
 case "app-icon":
     do { try BrandMark.writeIconset(to: rest.first ?? "AppIcon.iconset") } catch { fail("\(error)") }
 case "icon-sheet": MainActor.assumeIsolated { Gui.iconSheet(to: rest.first ?? "icons.png") }
+case "now-playing-sheet":
+    MainActor.assumeIsolated { Gui.nowPlayingSheet(to: rest.first ?? "now-playing.png", cover: rest.dropFirst().first) }
 case "effect-sheet": MainActor.assumeIsolated { Gui.effectSheet(to: rest.first ?? "effects.png") }
 case "layout-dump": Command.layoutDump()
 case "recover": Command.recover()

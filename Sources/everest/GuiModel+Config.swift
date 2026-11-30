@@ -15,9 +15,18 @@ enum KeyImageStyle {
     static func image(_ profile: ProfileConfig, _ i: Int) -> NSImage? {
         if profile.areDScreensOff { return black }
         let b = i < profile.buttons.count ? profile.buttons[i] : nil
-        let image = b?.iconPath.flatMap(ImageFileCache.image) ?? FactoryIcons.image(i)
+        let image = b.flatMap(nowPlaying) ?? b?.iconPath.flatMap(ImageFileCache.image) ?? FactoryIcons.image(i)
         if profile.dKeysOff == true { return image.map(dimmed) }
         return image
+    }
+
+    /// A key following Spotify: the picture last sent in its style (or the
+    /// cover, before the first one).
+    static func nowPlaying(_ b: ButtonConfig) -> NSImage? {
+        guard b.nowPlaying == true else { return nil }
+        let style = b.nowPlayingStyle ?? .cover
+        return ImageFileCache.image(NowPlaying.keyImageFile(style).path)
+            ?? (style.usesCover ? ImageFileCache.image(NowPlaying.coverFile.path) : nil)
     }
 
     static func dimmed(_ image: NSImage) -> NSImage {
@@ -105,6 +114,7 @@ extension EverestModel {
         return (0..<4).map { i in
             if let u = keyUpload, u.button == i { return u.preview }
             if let profile { return KeyImageStyle.image(profile, i) }
+            if let track = KeyImageStyle.nowPlaying(config.buttons[i]) { return track }
             return config.buttons[i].iconPath.flatMap(ImageFileCache.image) ?? FactoryIcons.image(i)
         }
     }
@@ -134,10 +144,14 @@ extension EverestModel {
     }
 
     /// True while any operation on the display keys or dial screen is running.
-    var keysBusy: Bool { keyUpload != nil || dialUploading }
+    /// Also while another process writes a picture (the daemon sending a
+    /// Spotify cover sets `FlashBusy`): two transfers at once mix their
+    /// chunks and leave a key half written.
+    var keysBusy: Bool { keyUpload != nil || dialUploading || FlashBusy.active }
 
     private var busyTargetLabel: String {
-        keyUpload.map { "D\($0.button + 1)" } ?? tr("device.dial")
+        if let u = keyUpload { return "D\(u.button + 1)" }
+        return dialUploading ? tr("device.dial") : "D1–D4"
     }
 
     func uploadIcon(button: Int, url: URL) {
@@ -172,6 +186,8 @@ extension EverestModel {
                     // another profile was selected meanwhile.
                     if let self, let i = self.config.profileIndex(slot) {
                         self.config.profiles[i].buttons[button].iconPath = url.path
+                        // A picture chosen by hand: the key stops following Spotify.
+                        self.config.profiles[i].buttons[button].nowPlaying = nil
                         self.persist()
                     }
                     self?.progress = nil
@@ -242,8 +258,29 @@ extension EverestModel {
             guard let self, let i = self.config.profileIndex(slot),
                   button < self.config.profiles[i].buttons.count else { return }
             self.config.profiles[i].buttons[button].iconPath = nil
+            self.config.profiles[i].buttons[button].nowPlaying = nil
             self.persist()
         })
+    }
+
+    /// The key's picture follows the track Spotify plays (the daemon sends
+    /// it); `withAction`: the key plays and pauses Spotify.
+    func setNowPlaying(_ button: Int, _ on: Bool, withAction: Bool) {
+        guard button < config.buttons.count else { return }
+        config.buttons[button].nowPlaying = on ? true : nil
+        if on, withAction {
+            config.buttons[button].action = ButtonAction(type: .spotify, value: NowPlaying.Command.playpause.rawValue)
+            config.buttons[button].name = "Spotify"
+        }
+        persist()
+        report(tr(on ? "status.nowPlayingOn" : "status.nowPlayingOff", "D\(button + 1)"))
+    }
+
+    /// What a key following Spotify shows; the daemon sends it again.
+    func setNowPlayingStyle(_ button: Int, _ style: NowPlaying.Style) {
+        guard button < config.buttons.count else { return }
+        config.buttons[button].nowPlayingStyle = style == .cover ? nil : style
+        persist()
     }
 
     func uploadDialImage(url: URL) {

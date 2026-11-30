@@ -83,6 +83,9 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+    <!-- D keys can show the cover of the track Spotify plays (NowPlaying.swift):
+         asked through Spotify's AppleScript dictionary. -->
+    <key>NSAppleEventsUsageDescription</key><string>Everest asks Spotify which track is playing, to show its cover on a D key.</string>
 $UPDATE_KEYS
 </dict>
 </plist>
@@ -95,13 +98,24 @@ FRAMEWORK="$APP/Contents/Frameworks/Sparkle.framework"
 if [ "$1" = "--release" ]; then
     # Developer ID, hardened runtime, secure timestamp, from the inside out.
     # Its designated requirement (team + identifier) keeps the permissions
-    # across updates. No entitlement is needed: nothing is sandboxed, and HID
-    # and USB access are not restricted by the hardened runtime.
+    # across updates. Nothing is sandboxed, and HID and USB access are not
+    # restricted by the hardened runtime; the one entitlement lets the app
+    # send Apple Events (asking Spotify for the track playing).
     sign() { codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp "$@"; }
+    ENTITLEMENTS="$(mktemp -d)/everest.entitlements"
+    cat > "$ENTITLEMENTS" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.automation.apple-events</key><true/>
+</dict>
+</plist>
+PLIST
     sign "$FRAMEWORK/Versions/B/Autoupdate"
     sign "$FRAMEWORK/Versions/B/Updater.app"
     sign "$FRAMEWORK"
-    sign --identifier "$BUNDLE_ID" "$APP"
+    sign --identifier "$BUNDLE_ID" --entitlements "$ENTITLEMENTS" "$APP"
     codesign --verify --deep --strict "$APP"
 else
     # Sign the whole bundle with a *stable* designated requirement. A plain

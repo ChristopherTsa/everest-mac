@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 /// installed app (its icon; the key opens it or brings it forward), or any
 /// image.
 struct KeyAppearanceSheet: View {
-    enum Tab: Hashable { case presets, apps, image, live }
+    enum Tab: Hashable { case presets, apps, image, live, nowPlaying }
 
     @ObservedObject var model: EverestModel
     let target: KeyTarget
@@ -59,7 +59,9 @@ struct KeyAppearanceSheet: View {
                               .init(value: Tab.apps, title: tr("keyappearance.apps"), icon: "app.dashed"),
                               .init(value: Tab.image, title: tr("mode.image"), icon: "photo")]
                               // Live values: DisplayPad keys only (D1–D4 pictures live in flash).
-                              + (target.isPad ? [.init(value: Tab.live, title: tr("keyappearance.live"), icon: "gauge.with.dots.needle.50percent")] : []),
+                              + (target.isPad ? [.init(value: Tab.live, title: tr("keyappearance.live"), icon: "gauge.with.dots.needle.50percent")] : [])
+                              // The Spotify cover: D1–D4, as Base Camp.
+                              + (target.isPad ? [] : [.init(value: Tab.nowPlaying, title: tr("keyappearance.nowPlaying"), icon: "music.note")]),
                       selection: $tab, tint: tint, fill: true)
 
             Group {
@@ -68,6 +70,7 @@ struct KeyAppearanceSheet: View {
                 case .apps: appsTab
                 case .image: imageTab
                 case .live: liveTab
+                case .nowPlaying: nowPlayingTab
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -213,6 +216,38 @@ struct KeyAppearanceSheet: View {
                     }
                 }
             }
+            Spacer()
+        }
+    }
+
+    // MARK: Now playing
+
+    private var nowPlayingTab: some View {
+        let on = model.button(target).nowPlaying == true
+        return VStack(alignment: .leading, spacing: 14) {
+            Toggle(isOn: $withAction) {
+                Text(tr("keyappearance.nowPlayingAction")).font(.ui(12.5)).foregroundStyle(Theme.text)
+            }
+            .toggleStyle(.switch)
+            .disabled(on)
+            Toggle(isOn: Binding(get: { on }, set: { model.setNowPlaying(target.index, $0, withAction: withAction) })) {
+                Text(tr("keyappearance.nowPlayingTitle")).font(.ui(13, .semibold)).foregroundStyle(Theme.text)
+            }
+            .toggleStyle(.switch)
+            if on {
+                HStack(spacing: 10) {
+                    FieldLabel(tr("nowPlaying.show"))
+                    Picker("", selection: Binding(get: { model.button(target).nowPlayingStyle ?? .cover },
+                                                  set: { model.setNowPlayingStyle(target.index, $0) })) {
+                        ForEach(NowPlaying.Style.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: 220)
+                    Spacer()
+                }
+            }
+            Caption(tr("keyappearance.nowPlayingNote"), icon: "info.circle")
             Spacer()
         }
     }

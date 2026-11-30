@@ -404,6 +404,14 @@ struct ButtonsPage: View {
     }
 }
 
+extension NowPlaying.Command {
+    var title: String { tr("spotify.\(rawValue)") }
+}
+
+extension NowPlaying.Style {
+    var title: String { tr("nowPlaying.style.\(rawValue)") }
+}
+
 extension ActionKind {
     var icon: String {
         switch self {
@@ -415,6 +423,7 @@ extension ActionKind {
         case .text: return "text.cursor"
         case .profile: return "square.stack.3d.up.fill"
         case .night: return "moon.fill"
+        case .spotify: return "music.note"
         case .noAction: return "nosign"
         }
     }
@@ -429,6 +438,7 @@ extension ActionKind {
         case .text: return tr("action.text")
         case .profile: return tr("action.profile")
         case .night: return tr("action.night")
+        case .spotify: return tr("action.spotify")
         case .noAction: return tr("action.none")
         }
     }
@@ -440,7 +450,7 @@ extension ActionKind {
         case .open: return "~/Documents"
         case .keypress: return "cmd+shift+4 · mute · playpause"
         case .text: return tr("action.textToType")
-        case .app, .profile, .night, .noAction: return ""
+        case .app, .profile, .night, .spotify, .noAction: return ""
         }
     }
 }
@@ -507,6 +517,8 @@ struct ButtonEditorCard: View {
             }
             if action.type == .profile {
                 profileRow(value: action.value)
+            } else if action.type == .spotify {
+                spotifyRow(value: action.value)
             } else if action.type == .app {
                 appRow(path: action.value)
             } else if action.type == .night {
@@ -575,6 +587,55 @@ struct ButtonEditorCard: View {
         .frame(height: 48)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surfaceSunken))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.stroke))
+    }
+
+    /// Which Spotify command the key runs; "play" takes a link or URI.
+    private func spotifyRow(value: String) -> some View {
+        let parsed = NowPlaying.command(value)
+        let command = parsed?.0 ?? value.split(separator: ":").first.flatMap { NowPlaying.Command(rawValue: String($0)) } ?? .playpause
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: ActionKind.spotify.icon).font(.system(size: 18)).foregroundStyle(tint)
+                Picker("", selection: Binding(get: { command }, set: { c in
+                    model.setButton(target, value: c == .play ? "play:"
+                                    : c.takesNumber ? "\(c.rawValue):\(c.defaultNumber)" : c.rawValue)
+                })) {
+                    ForEach(NowPlaying.Command.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(maxWidth: 260)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 48)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surfaceSunken))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.stroke))
+            if command == .play {
+                StyledField(placeholder: tr("spotify.uriPlaceholder"), text: Binding(
+                    get: { String(model.button(target).action.value.dropFirst(5)) },
+                    set: { model.setButton(target, value: "play:" + $0) }), icon: "link", monospaced: true)
+                if !value.dropFirst(5).isEmpty, parsed == nil {
+                    Caption(tr("spotify.badUri"), icon: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Theme.danger)
+                }
+            }
+            if command.takesNumber {
+                HStack(spacing: 10) {
+                    FieldLabel(tr(command == .volumeSet ? "spotify.volumeLevel" : "spotify.volumeStep"))
+                    StyledField(placeholder: "\(command.defaultNumber)", text: Binding(
+                        get: { String(model.button(target).action.value.split(separator: ":", maxSplits: 1).last ?? "") },
+                        set: { model.setButton(target, value: "\(command.rawValue):\($0)") }), icon: "speaker.wave.2", monospaced: true)
+                        .frame(maxWidth: 140)
+                    Spacer()
+                }
+                if parsed == nil {
+                    Caption(tr("spotify.badVolume"), icon: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Theme.danger)
+                }
+            }
+            Caption(tr("spotify.note"), icon: "info.circle")
+        }
     }
 
     private func appRow(path: String) -> some View {

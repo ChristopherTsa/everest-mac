@@ -24,6 +24,12 @@ and it keeps itself up to date.
 - **Display keys D1–D4** — ready-made icons, any installed app's icon, or your
   own image, each with an action: shell command, URL, open/bring forward an
   app, key combo, typed text. The keyboard's factory pictures can be restored.
+  A key can also show the track Spotify plays (as Base Camp's Spotify
+  option): its cover, title, artist, or title and artist (either order),
+  written to the key a few seconds into each track. Keys can run
+  Spotify commands too: play/pause, next, previous, shuffle, repeat, Spotify's
+  volume (up, down, set, mute), or play a playlist, album or track from its
+  link. macOS asks once to let Everest control Spotify.
 - **DisplayPad** — the separate twelve-key Mountain DisplayPad, with the same
   pictures (presets, app icons, your images) and actions as D1–D4, per
   profile, plus its brightness; keys can also show live CPU, GPU, RAM,
