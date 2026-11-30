@@ -47,7 +47,10 @@ and it keeps itself up to date.
   apps' data, so Everest needs **Full Disk Access** for these keys; a badge on
   the key opens the setting with Everest selected in Finder, ready to drag in.
 - **Dial screen** — clock, CPU / GPU / RAM / disk / network / volume gauges,
-  or a custom image.
+  or a custom image. On the dial's Volume menu each notch moves the Mac's
+  volume by 2 %, as the dial counts (with macOS's volume display). macOS does
+  not tell which keyboard a volume key came from, so while the dial shows
+  that menu the volume keys of any keyboard move it by 2 % too.
 - **MRRCalendar on the pad** — with a personal access token from
   [MRRCalendar](https://mrrcalendar.com) (System › MRRCalendar, kept in the
   keychain), keys can show your MRR, today's and 30-day revenue and today's
@@ -107,9 +110,13 @@ daemon obey it too; only the read-only `everest info` and `everest sniff` still 
 the version. A keyboard whose version cannot be read is treated the same way.
 
 Everest does **not** update the firmware itself. Mountain only distributes the
-update through *Base Camp for Windows*, and flashing is the one operation that
+update through *Base Camp for Windows* (full package **`57.24.20`**: keyboard
+`57`, Media Dock `24`, Numpad `20`), and flashing is the one operation that
 can leave a keyboard unusable if it goes wrong; it can't be tested safely
-here. To update: plug the keyboard into a Windows PC, run Base Camp's firmware
+here. To update: plug the keyboard into a Windows PC with the **Media Dock and
+Numpad attached** (leaving the Media Dock on an older version such as
+`57.22.18` passes the keyboard `57` check but causes Brightness dial glitches
+and colour shifts until the modules are updated too), run Base Camp's firmware
 update, then reconnect it to the Mac — Everest picks it up by itself.
 
 Support for another firmware is added only after someone has tested it on real
