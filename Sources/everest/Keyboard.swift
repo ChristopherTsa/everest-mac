@@ -308,6 +308,12 @@ final class Keyboard {
         send(Proto.metric(index: index, value: value))
     }
 
+    /// The lighting brightness (0…100) a profile's slot holds — what the
+    /// dial's Brightness menu changes.
+    func effectLightness(profile: UInt8, slot: UInt8) -> Int? {
+        send(Proto.effectContent(profile: profile, slot: slot), wait: 1).flatMap(Proto.effectLightness)
+    }
+
     func sendVolume(_ level: UInt8) {
         try? transport.write(Proto.volume(level: level))
         _ = transport.read(timeout: 0.15)

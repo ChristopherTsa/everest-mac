@@ -342,6 +342,9 @@ enum Daemon {
         if cfg.monitorMode { KeyRate.start(log: log) }
         var lastReply = Date()
         var lastDialFix = Date.distantPast
+        var lastBrightnessRead = Date.distantPast
+        var wasOnBrightnessMenu = false
+        var lastDialBrightness: Int?
 
         log("listening — \(cfg.buttons(for: profile).enumerated().map { "D\($0.offset + 1): \($0.element.name ?? $0.element.action.type.rawValue)" }.joined(separator: ", "))")
 
@@ -516,6 +519,7 @@ enum Daemon {
                     let p = Int(packet[10])
                     if p != profile {
                         profile = p
+                        lastDialBrightness = nil
                         log("profile \(p) active (from the keyboard)")
                         neutralise(p)
                         if !NightMode.active {
@@ -564,8 +568,46 @@ enum Daemon {
                 for v in values where dockMenu == nil ? v.index < 5 : dockMenu == v.menu {
                     kb.sendMetric(index: v.index, value: v.value())
                 }
-                if let v = m.volumeLevel { kb.sendVolume(v) }
+                // As Base Camp: the volume only while the dial is on its
+                // Volume menu (0x41).
+                if dockMenu == Proto.volumeMenu, let v = m.volumeLevel { kb.sendVolume(v) }
             }
+
+            // The dial's Brightness menu changes the active effect's brightness
+            // in the keyboard itself. As Base Camp (ChangeEverestBrightness):
+            // read it back and keep it in the profile, or the next effect
+            // write or relight would put the old value back. Every second
+            // while on that menu, and once on leaving it.
+            let onBrightness = dockMenu == Proto.brightnessMenu
+            if (onBrightness && now.timeIntervalSince(lastBrightnessRead) >= 1) || (wasOnBrightnessMenu && !onBrightness),
+               !NightMode.active, let i = cfg.profileIndex(profile),
+               let lighting = cfg.profiles[i].lighting, lighting.source == .firmware,
+               lighting.firmware.effect != .off {
+                lastBrightnessRead = now
+                let read = kb.effectLightness(profile: UInt8(profile), slot: lighting.firmware.effect.slot)
+                // Kept once it holds still for a read (about 1 s): one
+                // config write per setting, not one per notch. The keyboard
+                // keeps the level itself (firmware 57.24.20), as with Base
+                // Camp, which only updates its own copy.
+                let settled = read != nil && (read == lastDialBrightness || !onBrightness)
+                lastDialBrightness = read
+                if settled, let v = read, v != Int(lighting.firmware.brightness.rounded()) {
+                    // Saved into a fresh copy of the file, not this one
+                    // (reloaded once a second): saving this copy would undo
+                    // an edit the app made since. The usual reload then picks
+                    // the file up, with its own steps for whatever changed.
+                    var fresh = Config.load()
+                    if let j = fresh.profileIndex(profile), fresh.profiles[j].lighting?.source == .firmware,
+                       var fw = fresh.profiles[j].lighting?.firmware {
+                        fw.brightness = Double(v)
+                        fresh.profiles[j].lighting?.firmware = fw
+                        fresh.save()
+                        cfg.profiles[i].lighting?.firmware.brightness = Double(v)
+                        log("profile \(profile): lighting brightness \(v) % (set on the dial)")
+                    }
+                }
+            }
+            wasOnBrightnessMenu = onBrightness
 
             if now.timeIntervalSince(lastClock) >= 60 {
                 lastClock = now

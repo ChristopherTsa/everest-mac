@@ -76,6 +76,26 @@ enum Proto {
         packet([0x11, 0x83, 0x00, 0x00, level])
     }
 
+    /// SDKDLL GetEffectContent: `11 01 00 01 <profile 1…5> <slot 0…8>`; the
+    /// reply holds that slot's EffData from byte 6.
+    static func effectContent(profile: UInt8, slot: UInt8) -> [UInt8] {
+        packet([0x11, 0x01, 0x00, 0x01, profile, slot])
+    }
+
+    /// The dial's Volume and Brightness menus (`11 14` byMMDockMenuIndex).
+    static let volumeMenu: UInt8 = 0x41
+    static let brightnessMenu: UInt8 = 0x51
+
+    /// EffData byLightness (reply byte 9) as a percent (0…100). Normal writes
+    /// and full firmware 57.24.20 store 0…100 directly; a mismatched older
+    /// Media Dock (e.g. 57.22.18) sets bit 7 (`0x80 | percent`), so masking
+    /// `& 0x7F` decodes both.
+    static func effectLightness(_ reply: [UInt8]) -> Int? {
+        guard reply.count > 9, reply[0] == 0x11, reply[1] == 0x01 else { return nil }
+        let v = Int(reply[9] & 0x7F)
+        return v <= 100 ? v : nil
+    }
+
     // MARK: - Main display mode
 
     enum MainMode: String, CaseIterable {

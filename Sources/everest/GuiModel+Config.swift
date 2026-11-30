@@ -81,6 +81,10 @@ extension EverestModel {
             if source == .mac {
                 if NightMode.active { playerPausedForNight = true } else { startPlayer() }
             }
+        } else if lighting.firmware != firmwareLighting {
+            // The daemon saved a brightness set on the dial: show it, and do
+            // not write the old one back on the next save.
+            firmwareLighting = lighting.firmware
         }
         report(tr("status.configReloaded"))
     }

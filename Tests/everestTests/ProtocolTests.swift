@@ -522,4 +522,22 @@ final class ProtocolTests: XCTestCase {
         let writeEcho = Proto.packet([0x12, 0x06, 0x00, 0x01, 0x0F])
         XCTAssertNil(Proto.settingReplyValue(in: writeEcho, sub: Proto.settingGameMode), "write echoes must be ignored")
     }
+
+    func testEffectContentAndDialLightness() {
+        XCTAssertEqual(Array(Proto.effectContent(profile: 1, slot: 4).prefix(6)), [0x11, 0x01, 0x00, 0x01, 0x01, 0x04])
+        func reply(_ b: UInt8) -> [UInt8] { Proto.packet([0x11, 0x01, 0x00, 0x01, 0x01, 0x04, 0x03, 0x00, 0x00, b]) }
+        // Plain 0…100 values (app writes and firmware 57.24.20).
+        XCTAssertEqual(Proto.effectLightness(reply(0x00)), 0)
+        XCTAssertEqual(Proto.effectLightness(reply(0x19)), 25)
+        XCTAssertEqual(Proto.effectLightness(reply(0x32)), 50)
+        XCTAssertEqual(Proto.effectLightness(reply(0x4B)), 75)
+        XCTAssertEqual(Proto.effectLightness(reply(0x64)), 100)
+        // Bit-7 form (`0x80 | percent`) seen on mismatched older Media Dock (57.22.18).
+        XCTAssertEqual(Proto.effectLightness(reply(0xE4)), 100)
+        XCTAssertEqual(Proto.effectLightness(reply(0x99)), 25)
+        XCTAssertEqual(Proto.effectLightness(reply(0x80)), 0)
+        XCTAssertNil(Proto.effectLightness(reply(0x65)))
+        XCTAssertNil(Proto.effectLightness(reply(0xFF)))
+        XCTAssertNil(Proto.effectLightness(Proto.packet([0x11, 0x14])))
+    }
 }
