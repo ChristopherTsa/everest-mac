@@ -286,11 +286,11 @@ enum Command {
         _ = Metrics.sample()
         usleep(250_000)
         let m = Metrics.sample()
-        kb.sendMetric(index: 0, value: m.cpu)
-        kb.sendMetric(index: 1, value: m.gpu)
-        kb.sendMetric(index: 2, value: m.disk)
-        kb.sendMetric(index: 3, value: m.networkMBs)
-        kb.sendMetric(index: 4, value: m.ram)
+        kb.sendMetric(index: 0, value: Int(m.cpu))
+        kb.sendMetric(index: 1, value: Int(m.gpu))
+        kb.sendMetric(index: 2, value: Int(m.disk))
+        kb.sendMetric(index: 3, value: Int(m.networkMBs))
+        kb.sendMetric(index: 4, value: Int(m.ram))
         if let v = m.volumeLevel { kb.sendVolume(v) }
         print("cpu \(m.cpu)%  gpu \(m.gpu)%  disk \(m.disk)%  net \(m.networkMBs) MB/s  ram \(m.ram)%  volume \(m.volumeLevel.map(String.init) ?? "-")")
     }
@@ -304,11 +304,11 @@ enum Command {
         var lastClock = Date.distantPast
         while true { autoreleasepool {
             let m = Metrics.sample()
-            kb.sendMetric(index: 0, value: m.cpu)
-            kb.sendMetric(index: 1, value: m.gpu)
-            kb.sendMetric(index: 2, value: m.disk)
-            kb.sendMetric(index: 3, value: m.networkMBs)
-            kb.sendMetric(index: 4, value: m.ram)
+            kb.sendMetric(index: 0, value: Int(m.cpu))
+            kb.sendMetric(index: 1, value: Int(m.gpu))
+            kb.sendMetric(index: 2, value: Int(m.disk))
+            kb.sendMetric(index: 3, value: Int(m.networkMBs))
+            kb.sendMetric(index: 4, value: Int(m.ram))
             if let v = m.volumeLevel { kb.sendVolume(v) }
             if Date().timeIntervalSince(lastClock) >= 60 {
                 kb.setTime(style: 0x00, twelveHour: false)

@@ -233,7 +233,9 @@ final class ProtocolTests: XCTestCase {
     func testQueriesAndDial() {
         XCTAssertEqual(Proto.keepalive, Proto.packet([0x11, 0x14]))
         XCTAssertEqual(Proto.reinit, Proto.packet([0x11, 0x12]))
-        XCTAssertEqual(Proto.metric(index: 3, value: 42), Proto.packet([0x11, 0x81, 3, 0, 42]))
+        XCTAssertEqual(Proto.metric(index: 3, value: 42), Proto.packet([0x11, 0x81, 3, 0, 42, 0]))
+        XCTAssertEqual(Proto.metric(index: 0, value: 250), Proto.packet([0x11, 0x81, 0, 0, 100, 0]), "PC info clamped to 100")
+        XCTAssertEqual(Proto.metric(index: 5, value: 1200), Proto.packet([0x11, 0x81, 5, 0, 0xE7, 0x03]), "APM: 16 bits, clamped to 999")
         XCTAssertEqual(Proto.volume(level: 7), Proto.packet([0x11, 0x83, 0, 0, 7]))
         let sw = Proto.modeSwitch(deviceBytes: [0xF3, 0xCC, 0x23], mode: .cpu)
         XCTAssertEqual(Array(sw[0...5]), [0x11, 0x14, 0, 1, 2, 0xFF])
@@ -295,6 +297,33 @@ final class ProtocolTests: XCTestCase {
         reply[24] = 0x80
         XCTAssertNil(Proto.displayBytes(reply), "mixed bytes")
         XCTAssertNil(Proto.displayBrightness(from: Proto.packet([0x11, 0x00]), byte: 0x80), "not a settings reply")
+    }
+
+    func testDockProfilesForConfig() {
+        var cfg = Config()
+        cfg.profiles = [ProfileConfig(id: 1, name: "Main"), ProfileConfig(id: 2, name: "Two")]
+        XCTAssertEqual(ProfileSwitch.dockProfiles(for: cfg), [0x01, 0x02, 0x13, 0x14, 0x15])
+        cfg.profiles = [ProfileConfig(id: 1, name: "Main")]
+        XCTAssertEqual(ProfileSwitch.dockProfiles(for: cfg), [0x01, 0x12, 0x13, 0x14, 0x15], "the factory list")
+        cfg.profiles = [ProfileConfig(id: 1, name: "Main"), ProfileConfig(id: 3, name: "Three")]
+        XCTAssertEqual(ProfileSwitch.dockProfiles(for: cfg), [0x01, 0x03, 0x12, 0x14, 0x15], "gaps compacted first")
+        cfg.profiles = [ProfileConfig(id: 1, name: "Main"), ProfileConfig(id: 3, name: "Three"), ProfileConfig(id: 5, name: "Five")]
+        XCTAssertEqual(ProfileSwitch.dockProfiles(for: cfg), [0x01, 0x03, 0x05, 0x12, 0x14])
+    }
+
+    func testProfilesNeedingSetUpWithCompactedList() {
+        var cfg = Config()
+        cfg.profiles = [
+            ProfileConfig(id: 1, name: "Main"),
+            ProfileConfig(id: 2, name: "Two"),
+            ProfileConfig(id: 3, name: "Three"),
+        ]
+        // Base Camp's compacted list when profile 2 was deleted: 3 is listed at index 1, 2 is hidden at index 4.
+        let compacted: [UInt8] = [0x01, 0x03, 0x14, 0x15, 0x12]
+        let needing = ProfileSwitch.profilesNeedingSetUp(cfg, dockList: compacted, ready: [2, 3])
+        XCTAssertEqual(needing.map(\.id), [2], "checks dial list membership regardless of slot position")
+        XCTAssertTrue(ProfileSwitch.profilesNeedingSetUp(cfg, dockList: [0x01, 0x02, 0x03, 0x14, 0x15], ready: [2, 3]).isEmpty)
+        XCTAssertEqual(ProfileSwitch.profilesNeedingSetUp(cfg, dockList: [0x01, 0x02, 0x03, 0x14, 0x15], ready: [2]).map(\.id), [3])
     }
 
     /// A mode switch keeps what the keyboard reported (the dial's profile

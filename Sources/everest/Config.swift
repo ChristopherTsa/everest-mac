@@ -108,6 +108,11 @@ struct ProfileConfig: Codable, Identifiable {
     /// The DisplayPad's keys for this profile (nil in files written before
     /// the pad was supported).
     var pad: [ButtonConfig]?
+    /// D1–D4 do nothing on this profile (presses ignored by the daemon).
+    var dKeysOff: Bool?
+    /// D1–D4 screens dark on this profile (numpad display brightness fixed
+    /// at 0 % in the keyboard's per-profile settings, `11 14` bytes 23–32).
+    var dScreensOff: Bool?
     var title: String { L10n.displayName(name) }
     var padButtons: [ButtonConfig] {
         get {

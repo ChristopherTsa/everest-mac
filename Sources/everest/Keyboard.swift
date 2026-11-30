@@ -213,7 +213,7 @@ final class Keyboard {
         send(Proto.resetDial)   // ResetMMDockPic: up to 5 s, as SDKDLL
     }
 
-    func sendMetric(index: UInt8, value: UInt8) {
+    func sendMetric(index: UInt8, value: Int) {
         send(Proto.metric(index: index, value: value))
     }
 

@@ -64,8 +64,11 @@ enum Proto {
     // MARK: - Monitor values
 
     /// 11 81 <index> 00 <value>. index: 0 cpu, 1 gpu, 2 hdd, 3 network MB/s, 4 ram.
-    static func metric(index: UInt8, value: UInt8) -> [UInt8] {
-        packet([0x11, 0x81, index, 0x00, value])
+    /// SDKDLL SetPCInfo: `11 81 <index> 00 <value lo> <value hi>`; indexes
+    /// 0–4 (CPU, GPU, disk, network, RAM) are clamped to 100, 5 (APM) to 999.
+    static func metric(index: UInt8, value: Int) -> [UInt8] {
+        let v = UInt16(max(0, min(index == 5 ? 999 : 100, value)))
+        return packet([0x11, 0x81, index, 0x00, UInt8(v & 0xFF), UInt8(v >> 8)])
     }
 
     /// 11 83 00 00 <level> — volume readout on the dial.
