@@ -76,7 +76,7 @@ func usage() {
                                     picture on D1-D4
 
     Lighting
-      rgb <effect> [--speed 0-100] [--brightness 0-100] [--colors RRGGBB,...] [--direction right|down|left|up|cw|ccw]
+      rgb <effect> [--profile 1-5] [--speed 0-100] [--brightness 0-100] [--colors RRGGBB,...] [--direction right|down|left|up|cw|ccw]
                                     built-in effects, as Base Camp sends them: static, wave,
                                     wave-dual, wave-4, wave-rainbow, tornado, tornado-rainbow,
                                     breathing, breathing-dual, breathing-rainbow, reactive,
@@ -288,6 +288,7 @@ enum Command {
         fw.effect = effect
         fw.mode = mode
         var colors: [RGB] = []
+        var profile: UInt8?
         var i = 1
         while i < args.count {
             switch args[i] {
@@ -307,6 +308,9 @@ enum Command {
                 if d == "ccw" || d == "10" { fw.clockwise = false }
                 if d == "cw" || d == "9" { fw.clockwise = true }
                 i += 1
+            case "--profile" where i + 1 < args.count:
+                guard let p = UInt8(args[i + 1]), (1...5).contains(p) else { fail("--profile must be 1-5") }
+                profile = p; i += 1
             case "--no-save": noSave = true
             case "--dry-run": dryRun = true
             default: fail("unknown rgb option '\(args[i])'")
@@ -323,7 +327,7 @@ enum Command {
         }
         let kb = openKeyboard()
         defer { kb.close() }
-        kb.apply(fw, save: !noSave)
+        kb.apply(fw, save: !noSave, profile: profile)
         print("RGB effect: \(name) (slot \(fw.effect.slot), speed level \(fw.speedLevel + 1)/5)")
     }
     private static var noSave = false
@@ -537,6 +541,32 @@ let rest = Array(rawArgs.dropFirst())
 
 switch command {
 case "info": Command.info()
+case "effect-read":
+    // Dev aid, read-only: SDKDLL GetEffectContent `11 01 00 01 <profile> <slot>`,
+    // the EffData the keyboard holds (from byte 6 of the reply).
+    //   everest effect-read [profile] [slot]   (default: active profile and slot)
+    let kb: Keyboard
+    do { kb = try Keyboard(allowUnsupported: true) } catch { fail("Error: \(error)") }
+    defer { kb.close() }
+    if rest.first == "table" {
+        // SDKDLL GetProfileEffectTable: `11 01 00 00 02`; prints every
+        // `11 01` reply for a second (it can take several packets).
+        kb.transport.flush()
+        try? kb.transport.write(Proto.packet([0x11, 0x01, 0x00, 0x00, 0x02]))
+        let deadline = Date().addingTimeInterval(1)
+        while Date() < deadline {
+            guard let r = kb.transport.read(timeout: 0.2) else { continue }
+            if r[0] == 0x11, r[1] == 0x01 { print(r.map { String(format: "%02x", $0) }.joined(separator: " ")) }
+        }
+        exit(0)
+    }
+    let profile = rest.first.flatMap(UInt8.init) ?? kb.currentProfile()
+    guard let slot = rest.dropFirst().first.flatMap(UInt8.init) ?? kb.lightingSlot() else { fail("no slot") }
+    guard let r = kb.send(Proto.effectContent(profile: profile, slot: slot), wait: 1) else {
+        fail("no reply")
+    }
+    print("profile \(profile) slot \(slot):")
+    print(r.map { String(format: "%02x", $0) }.joined(separator: " "))
 case "displays":
     // Dev aid: read or write `exBrightness` bytes 23–32:
     //   everest displays
