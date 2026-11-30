@@ -25,6 +25,9 @@ extension EverestModel {
     /// the keyboard.
     func load(profile id: Int) {
         pendingSave?.cancel()
+        // An effect edit sent within 350 ms would otherwise go to the new
+        // profile.
+        pendingApply?.cancel()
         persistLighting()
         stopPlayer()
         config.selectedProfile = id
@@ -39,16 +42,26 @@ extension EverestModel {
 
     func switchProfile(to id: Int, byFrontApp: Bool = false) {
         guard let i = config.profileIndex(id) else { return }
+        // Leaving a Mac-rendered effect: the keyboard is in custom (frame by
+        // frame) mode; the slot switch alone can leave the last frames up.
+        let leavingMac = source == .mac
         load(profile: id)
         let p = config.profiles[i]
         if let raw = p.dialMode { config.mainDisplayMode = raw }
         // The daemon neutralises the key actions when it sees the new profile.
         let neutralise = !config.keepFlashActions && !daemonRunning
+        // New profiles are set up by the daemon alone when it runs (two
+        // processes at once wiped the keyboard); without it, here.
+        let prepare = !daemonRunning
+        let cfg = config
         device.async { [weak self] in
+            LedPlayer.waitForStopped()
             guard let kb = try? Keyboard() else { return }
             defer { kb.close() }
             kb.wake()
+            if prepare { ProfileSwitch.prepareProfiles(cfg, keyboard: kb) { _ in } }
             ProfileSwitch.activate(p, keyboard: kb)
+            if leavingMac, p.lighting?.source != .mac { ProfileSwitch.relight(p, keyboard: kb) }
             if neutralise { kb.neutraliseKeyActions() }
             DispatchQueue.main.async {
                 self?.report(tr(byFrontApp ? "status.profileActivatedFrontApp" : "status.profileActivated", p.title))
@@ -79,7 +92,32 @@ extension EverestModel {
         config.profiles.append(p)
         config.profiles.sort { $0.id < $1.id }
         persist()
-        switchProfile(to: id)
+        if daemonRunning {
+            // The daemon sees the new profile in the config, sets it up on the
+            // keyboard (about 15 s) and leaves the keyboard on it.
+            load(profile: id)
+        } else {
+            switchProfile(to: id)
+        }
+    }
+
+    /// D1–D4 presses ignored on the active profile.
+    func setDKeysOff(_ off: Bool) {
+        updateProfile(config.selectedProfile) { $0.dKeysOff = off }
+    }
+
+    /// D1–D4 screens dark on the active profile: its numpad display byte in
+    /// the keyboard's settings, fixed 0 % (`0x80`) or following the lighting
+    /// (`0x00`); the dial's byte is kept as the keyboard reports it.
+    func setDScreensOff(_ off: Bool) {
+        let id = config.selectedProfile
+        updateProfile(id) { $0.dScreensOff = off }
+        runDevice(tr("status.applying")) { kb in
+            let base = 23 + (id - 1) * 2
+            let dial = kb.state().flatMap { $0.raw.count > base ? $0.raw[base] : nil } ?? 0x00
+            let read = kb.setProfileDisplays(profile: id, dial: dial, numpad: off ? Proto.displaysOff : Proto.displaysFollowLighting)
+            return read == nil ? tr("status.dScreensFailed") : tr(off ? "status.dScreensOff" : "status.dScreensOn")
+        }
     }
 
     func updateProfile(_ id: Int, _ mutate: (inout ProfileConfig) -> Void) {
@@ -89,12 +127,23 @@ extension EverestModel {
     }
 
     func deleteProfile(_ id: Int) {
-        guard config.profiles.count > 1, let i = config.profileIndex(id) else { return }
+        // Profile 1 is the keyboard's factory profile: like Base Camp, it
+        // cannot be removed (the keyboard falls back to it anyway).
+        guard id != 1, config.profiles.count > 1, let i = config.profileIndex(id) else { return }
         let wasActive = id == config.selectedProfile
         config.profiles.remove(at: i)
         if config.defaultProfile == id { config.defaultProfile = config.profiles[0].id }
         persist()
         if wasActive { switchProfile(to: config.defaultProfile) }
+        // As Base Camp (ResetProfileWiseNumpadPic(id, 15)): that profile's
+        // D1–D4 pictures back to the factory ones in the keyboard; the
+        // daemon hides it on the dial when it reloads the config.
+        device.async {
+            LedPlayer.waitForStopped()
+            guard let kb = try? Keyboard() else { return }
+            defer { kb.close() }
+            kb.send(Proto.resetNumpadPics(0x0F, slot: id))
+        }
         report(tr("status.profileRemoved", id))
     }
 

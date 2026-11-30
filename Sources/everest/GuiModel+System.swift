@@ -151,10 +151,24 @@ extension EverestModel {
         }
     }
 
+    /// The USB session reset (nothing erased). Opens the keyboard without the
+    /// firmware check: it is meant for a keyboard that stopped answering it.
     func recover() {
-        runDevice(tr("status.recovering")) { kb in
+        report("\(tr("status.recovering"))…")
+        device.async { [weak self] in
+            guard let kb = try? Keyboard(allowUnsupported: true) else {
+                DispatchQueue.main.async { self?.report(tr("device.keyboardUnavailable"), error: true) }
+                return
+            }
             kb.recover()
-            return tr("status.recoverySent")
+            kb.close()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.unreadableStreak = 0
+                self.firmwareBlock = nil
+                self.report(tr("status.recoverySent"))
+                self.refreshDevice()
+            }
         }
     }
 

@@ -1,4 +1,34 @@
 import AppKit
+
+/// How the app draws a D key the active profile switched off.
+enum KeyImageStyle {
+    static let black: NSImage = {
+        let size = NSSize(width: Keyboard.iconW, height: Keyboard.iconH)
+        let img = NSImage(size: size)
+        img.lockFocus(); NSColor.black.setFill(); NSRect(origin: .zero, size: size).fill(); img.unlockFocus()
+        return img
+    }()
+
+    /// What D key `i` of `profile` looks like in the app: black with its
+    /// screens off, dimmed with the keys off, else its picture (or the
+    /// factory one).
+    static func image(_ profile: ProfileConfig, _ i: Int) -> NSImage? {
+        if profile.dScreensOff == true { return black }
+        let b = i < profile.buttons.count ? profile.buttons[i] : nil
+        let image = b?.iconPath.flatMap(ImageFileCache.image) ?? FactoryIcons.image(i)
+        if profile.dKeysOff == true { return image.map(dimmed) }
+        return image
+    }
+
+    static func dimmed(_ image: NSImage) -> NSImage {
+        let img = NSImage(size: image.size)
+        img.lockFocus()
+        NSColor.black.setFill(); NSRect(origin: .zero, size: image.size).fill()
+        image.draw(in: NSRect(origin: .zero, size: image.size), from: .zero, operation: .sourceOver, fraction: 0.3)
+        img.unlockFocus()
+        return img
+    }
+}
 import SwiftUI
 
 // Saving the configuration and the D1–D4 / dial pictures.
@@ -65,9 +95,10 @@ extension EverestModel {
     /// What each display key shows in the app — the image being sent while
     /// an upload runs, so the change is visible straight away.
     var displayImages: [NSImage?] {
-        (0..<4).map { i in
+        let profile = activeProfile
+        return (0..<4).map { i in
             if let u = keyUpload, u.button == i { return u.preview }
-            // No custom image: the key shows its factory picture.
+            if let profile { return KeyImageStyle.image(profile, i) }
             return config.buttons[i].iconPath.flatMap(ImageFileCache.image) ?? FactoryIcons.image(i)
         }
     }
@@ -107,6 +138,10 @@ extension EverestModel {
         keyUpload = KeyUpload(button: button, preview: NSImage(contentsOf: url))
         progress = 0
         report(tr("status.uploadStarted", "D\(button + 1)"))
+        // Pictures are stored per profile: send to the profile shown in the
+        // app. Asking the keyboard races the daemon's own `11 00` polling, and
+        // `currentProfile()` falls back to 1 when the reply is lost.
+        let slot = config.selectedProfile
         device.async { [weak self] in
             let started = Date()
             do {
@@ -115,8 +150,6 @@ extension EverestModel {
                     throw NSError(domain: "everest", code: 1, userInfo: [NSLocalizedDescriptionKey: tr("device.keyboardMissing")])
                 }
                 defer { kb.close() }
-                kb.wake()
-                let slot = Int(kb.currentProfile())
                 try kb.uploadIcon(button: button, image: bytes, slot: slot) { pct in
                     DispatchQueue.main.async {
                         self?.progress = Double(pct) / 100.0
@@ -187,10 +220,10 @@ extension EverestModel {
             report(tr("status.uploadBusy", "D\(keyUpload!.button + 1)"), error: true)
             return
         }
+        let slot = config.selectedProfile
         runDevice(tr("reset.title")) { kb in
-            let slot = Int(kb.currentProfile())
-            try? kb.transport.write(Proto.resetNumpadPics(1 << UInt8(button), slot: slot))
-            _ = kb.transport.read(timeout: 0.5)
+            // ResetNumpadPic: up to 5 s for the echo, as SDKDLL.
+            kb.send(Proto.resetNumpadPics(1 << UInt8(button), slot: slot))
             // The reset also brings back the factory action of the key.
             kb.neutraliseKeyActions()
             return tr("status.factoryIconRestored", "D\(button + 1)")
@@ -209,7 +242,6 @@ extension EverestModel {
                     throw NSError(domain: "everest", code: 1, userInfo: [NSLocalizedDescriptionKey: tr("device.keyboardMissing")])
                 }
                 defer { kb.close() }
-                kb.wake()
                 try kb.uploadMainDisplay(image: bytes) { pct in
                     DispatchQueue.main.async { self?.progress = Double(pct) / 100.0 }
                 }
@@ -231,10 +263,27 @@ extension EverestModel {
 
     func setDialMode(_ mode: Proto.MainMode, label: String) {
         config.mainDisplayMode = mode.rawValue
+        // A profile with a dial mode of its own takes the new one too, or the
+        // daemon (which follows the profile's mode) would put the old one
+        // back within 10 s.
+        if let i = config.profileIndex(config.selectedProfile), config.profiles[i].dialMode != nil {
+            config.profiles[i].dialMode = mode.rawValue
+        }
         persist()
         runDevice(tr("status.displayLabel")) { kb in
             kb.setMainMode(mode)
             return tr("status.dialMode", label)
+        }
+    }
+
+    /// The dial's picture back to the Mountain logo, and forgotten by the
+    /// config so it does not come back with a later upload or preview.
+    func restoreFactoryDialLogo() {
+        config.dialImagePath = nil
+        persist()
+        runDevice(tr("reset.title")) { kb in
+            kb.resetDial()
+            return tr("displays.logoRestored")
         }
     }
 

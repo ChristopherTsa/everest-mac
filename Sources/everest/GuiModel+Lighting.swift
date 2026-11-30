@@ -79,7 +79,9 @@ extension EverestModel {
     func scheduleFirmwareApply(delay: TimeInterval = 0.35) {
         pendingApply?.cancel()
         let fw = firmwareLighting
+        let profile = UInt8(config.selectedProfile)
         let work = DispatchWorkItem { [weak self] in
+            LedPlayer.waitForStopped()
             guard let kb = try? Keyboard() else {
                 DispatchQueue.main.async {
                     self?.connected = false
@@ -89,7 +91,7 @@ extension EverestModel {
             }
             defer { kb.close() }
             kb.wake()
-            kb.apply(fw, save: true)
+            kb.apply(fw, save: true, profile: profile)
             DispatchQueue.main.async {
                 self?.connected = true
                 self?.report(tr("status.effectApplied", fw.effect.title))

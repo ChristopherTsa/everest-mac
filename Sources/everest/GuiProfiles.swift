@@ -157,7 +157,7 @@ struct ProfilesPage: View {
                 ForEach(0..<4, id: \.self) { i in
                     let b = i < p.buttons.count ? p.buttons[i] : nil
                     VStack(spacing: 4) {
-                        KeyScreen(image: b?.iconPath.flatMap { NSImage(contentsOfFile: $0) }, label: "D\(i + 1)", size: 40,
+                        KeyScreen(image: KeyImageStyle.image(p, i), label: "D\(i + 1)", size: 40,
                                   uploading: active && model.keyUpload?.button == i ? model.keyUpload?.progress : nil)
                         Text(b?.title ?? "D\(i + 1)").font(.ui(9.5)).foregroundStyle(Theme.textTertiary).lineLimit(1)
                     }
@@ -193,7 +193,7 @@ struct ProfilesPage: View {
                 Button { editing = p.id } label: { Label(tr("common.edit"), systemImage: "pencil") }
                     .buttonStyle(.secondary)
                 Spacer()
-                if model.profiles.count > 1 {
+                if model.profiles.count > 1, p.id != 1 {
                     IconButton(icon: "trash", help: tr("profiles.deleteHelp"), tint: Theme.danger) {
                         model.deleteProfile(p.id)
                     }

@@ -76,12 +76,7 @@ struct DisplaysPage: View {
                                 HStack(spacing: 10) {
                                     Button { pickingDial = true } label: { Label(tr("displays.chooseImage"), systemImage: "photo") }
                                         .buttonStyle(.primary(tint))
-                                    Button {
-                                        model.runDevice(tr("reset.title")) { kb in
-                                            kb.resetDial()
-                                            return tr("displays.logoRestored")
-                                        }
-                                    } label: { Label(tr("displays.factoryLogo"), systemImage: "arrow.uturn.backward") }
+                                    Button { model.restoreFactoryDialLogo() } label: { Label(tr("displays.factoryLogo"), systemImage: "arrow.uturn.backward") }
                                         .buttonStyle(.secondary)
                                 }
                                 Caption(tr("displays.imageCropped"), icon: "crop")
@@ -179,6 +174,22 @@ struct ButtonsPage: View {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 18), GridItem(.flexible(), spacing: 18)], spacing: 18) {
                 ForEach(0..<4, id: \.self) { i in
                     ButtonEditorCard(model: model, target: .dkey(i), appearance: $appearance)
+                }
+            }
+
+            Card(tr("buttons.profileKeys"), subtitle: tr("buttons.profileKeysNote", model.activeProfile?.title ?? ""),
+                 icon: "rectangle.split.2x2", tint: tint) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle(isOn: Binding(get: { model.activeProfile?.dKeysOff == true },
+                                         set: { model.setDKeysOff($0) })) {
+                        Text(tr("buttons.keysOff")).font(.ui(12.5)).foregroundStyle(Theme.text)
+                    }
+                    .toggleStyle(.switch)
+                    Toggle(isOn: Binding(get: { model.activeProfile?.dScreensOff == true },
+                                         set: { model.setDScreensOff($0) })) {
+                        Text(tr("buttons.screensOff")).font(.ui(12.5)).foregroundStyle(Theme.text)
+                    }
+                    .toggleStyle(.switch)
                 }
             }
 
@@ -632,7 +643,13 @@ struct SystemPage: View {
                             Label(tr("system.unlock"), systemImage: "arrow.counterclockwise")
                         }
                         .buttonStyle(.secondary)
-                        .disabled(!model.connected || model.firmwareBlock != nil || model.keyUpload != nil)
+                        // Usable when the keyboard stopped answering (the one
+                        // case it is for); only a real other firmware or an
+                        // upload in progress keeps it off.
+                        .disabled(!model.connected || model.keyUpload != nil || {
+                            if case .unsupported = model.firmwareBlock { return true }
+                            return false
+                        }())
                     }
                     .padding(.top, 10)
                 } label: {
