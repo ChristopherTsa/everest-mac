@@ -222,6 +222,8 @@ enum Daemon {
         if !args.contains("--no-pad") { PadDaemon.start() }
         // Night mode keeps the Mac's screens dark until the night key.
         NightScreens.start()
+        // The dial's Volume menu: 2 % per notch, as the dial counts.
+        DialVolume.start(log: log)
 
         var waiting: String?
         // This loop runs on the main thread with no run loop to drain
@@ -578,6 +580,7 @@ enum Daemon {
             // read it back and keep it in the profile, or the next effect
             // write or relight would put the old value back. Every second
             // while on that menu, and once on leaving it.
+            DialVolume.setActive(dockMenu == Proto.volumeMenu && !NightMode.active)
             let onBrightness = dockMenu == Proto.brightnessMenu
             if (onBrightness && now.timeIntervalSince(lastBrightnessRead) >= 1) || (wasOnBrightnessMenu && !onBrightness),
                !NightMode.active, let i = cfg.profileIndex(profile),
@@ -619,6 +622,7 @@ enum Daemon {
             return true
         }
         while autoreleasepool(invoking: tick) {}
+        DialVolume.setActive(false)
     }
 
     /// `everest sniff [seconds]` — raw packet dump, for reverse engineering

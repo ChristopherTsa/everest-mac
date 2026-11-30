@@ -438,4 +438,23 @@ final class LogicTests: XCTestCase {
             XCTAssertTrue([ActionKind.keypress, .shell, .app].contains(action.type), "\(p.id): \(action.type)")
         }
     }
+
+    func testDialVolumeKeysAndSteps() {
+        // data1 of an aux-control-button event: key << 16 | state << 8.
+        XCTAssertEqual(DialVolume.volumeKey(data1: 0x0000_0A00)?.key, .up)
+        XCTAssertEqual(DialVolume.volumeKey(data1: 0x0000_0A00)?.pressed, true)
+        XCTAssertEqual(DialVolume.volumeKey(data1: 0x0001_0B00)?.key, .down)
+        XCTAssertEqual(DialVolume.volumeKey(data1: 0x0001_0B00)?.pressed, false)
+        XCTAssertNil(DialVolume.volumeKey(data1: 0x0007_0A00), "mute goes through")
+        XCTAssertNil(DialVolume.volumeKey(data1: 0x0010_0A00), "play/pause goes through")
+        XCTAssertEqual(DialVolume.nextLevel(from: 44, up: true), 46)
+        XCTAssertEqual(DialVolume.nextLevel(from: 45, up: false), 43)
+        XCTAssertEqual(DialVolume.nextLevel(from: 99, up: true), 100)
+        XCTAssertEqual(DialVolume.nextLevel(from: 1, up: false), 0)
+        // One fine step (1/64) short of the target, on the side macOS steps from.
+        XCTAssertEqual(DialVolume.preset(for: 0.33, up: true), 0.33 - 1.0 / 64, accuracy: 1e-6)
+        XCTAssertEqual(DialVolume.preset(for: 0.29, up: false), 0.29 + 1.0 / 64, accuracy: 1e-6)
+        XCTAssertEqual(DialVolume.preset(for: 0, up: true), 0, "never below 0")
+        XCTAssertEqual(DialVolume.preset(for: 1, up: false), 1, "never above 1")
+    }
 }
