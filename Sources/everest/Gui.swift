@@ -174,7 +174,7 @@ final class EverestAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
                                             self?.model.stopEverything()
                                             NSApp.terminate(nil)
                                         })
-        if launchedAtLogin && model.config.keepRunning {
+        if model.config.startInMenuBar || (launchedAtLogin && model.config.keepRunning) {
             NSApp.setActivationPolicy(.accessory)
         } else {
             showWindow()

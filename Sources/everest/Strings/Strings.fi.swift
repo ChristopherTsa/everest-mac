@@ -497,6 +497,8 @@ extension L10n {
         "system.daemonTitle": "D1–D4- ja DisplayPad-toiminnot",
         "system.hideDockIcon": "Piilota Dock-kuvake",
         "system.hideDockIconNote": "Everest on käytettävissä valikkoriviltä myös ikkunan ollessa auki. Avaa ikkuna uudelleen valikkorivin kuvakkeesta.",
+        "system.startInMenuBar": "Käynnistä valikkoriville",
+        "system.startInMenuBarNote": "Avautuu ikkuna suljettuna, käynnistettiinpä Everest miten tahansa. Ikkuna avautuu valikkorivin kuvakkeesta.",
         "system.keepRunning": "Pidä Everest käynnissä, kun suljen ikkunan",
         "system.keepRunningNote": "D1–D4-näppäimet, profiilit ja tehosteet toimivat edelleen; kuvake pysyy valikkopalkissa. Lopetus: kuvakkeen valikko tai ⌘Q.",
         "system.keyboardCard": "Näppäimistö",

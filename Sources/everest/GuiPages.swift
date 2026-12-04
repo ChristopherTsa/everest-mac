@@ -973,6 +973,11 @@ struct SystemPage: View {
                                Binding(get: { model.config.hideDockIcon },
                                        set: { model.setHideDockIcon($0) }))
                     Divider().overlay(Theme.stroke)
+                    settingRow(tr("system.startInMenuBar"),
+                               tr("system.startInMenuBarNote"),
+                               Binding(get: { model.config.startInMenuBar },
+                                       set: { model.config.startInMenuBar = $0; model.persist() }))
+                    Divider().overlay(Theme.stroke)
                     settingRow(tr("system.keepRunning"),
                                tr("system.keepRunningNote"),
                                Binding(get: { model.config.keepRunning },

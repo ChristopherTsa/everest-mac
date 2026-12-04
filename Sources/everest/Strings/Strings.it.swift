@@ -497,6 +497,8 @@ extension L10n {
         "system.daemonTitle": "Azioni D1–D4 e DisplayPad",
         "system.hideDockIcon": "Nascondi l’icona nel Dock",
         "system.hideDockIconNote": "Everest resta accessibile dalla barra dei menu, anche con la finestra aperta. Riaprila da questa icona.",
+        "system.startInMenuBar": "Avvia nella barra dei menu",
+        "system.startInMenuBarNote": "Si apre con la finestra chiusa, comunque venga avviato Everest. La finestra si apre dall'icona nella barra dei menu.",
         "system.keepRunning": "Mantieni Everest attivo quando chiudo la finestra",
         "system.keepRunningNote": "I tasti D1–D4, i profili e gli effetti continuano a funzionare; l'icona resta nella barra dei menu. Per uscire: menu dell'icona o ⌘Q.",
         "system.keyboardCard": "Tastiera",

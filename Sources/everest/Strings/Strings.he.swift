@@ -497,6 +497,8 @@ extension L10n {
         "system.daemonTitle": "פעולות D1–D4 ו-DisplayPad",
         "system.hideDockIcon": "הסתרת הסמל ב-Dock",
         "system.hideDockIconNote": "Everest נשאר נגיש בשורת התפריטים גם כשהחלון פתוח. ניתן לפתוח אותו שוב דרך הסמל בשורת התפריטים.",
+        "system.startInMenuBar": "הפעלה בשורת התפריטים",
+        "system.startInMenuBarNote": "נפתח עם חלון סגור, בכל דרך שבה Everest מופעל. החלון נפתח מהסמל בשורת התפריטים.",
         "system.keepRunning": "השאר את Everest פועל כשאני סוגר את החלון",
         "system.keepRunningNote": "המקשים D1–D4, הפרופילים והאפקטים ממשיכים לעבוד; הסמל נשאר בשורת התפריטים. ליציאה: תפריט הסמל או ⌘Q.",
         "system.keyboardCard": "מקלדת",

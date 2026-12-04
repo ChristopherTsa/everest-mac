@@ -497,6 +497,8 @@ extension L10n {
         "system.daemonTitle": "D1–D4- und DisplayPad-Aktionen",
         "system.hideDockIcon": "Dock-Symbol ausblenden",
         "system.hideDockIconNote": "Everest bleibt über die Menüleiste erreichbar, auch bei geöffnetem Fenster. Öffne es erneut über das Menüleistensymbol.",
+        "system.startInMenuBar": "In der Menüleiste starten",
+        "system.startInMenuBarNote": "Startet mit geschlossenem Fenster, egal wie Everest geöffnet wird. Das Fenster öffnet sich über das Symbol in der Menüleiste.",
         "system.keepRunning": "Everest weiterlaufen lassen, wenn ich das Fenster schließe",
         "system.keepRunningNote": "Die Tasten D1–D4, Profile und Effekte funktionieren weiter; das Symbol bleibt in der Menüleiste. Beenden: Symbolmenü oder ⌘Q.",
         "system.keyboardCard": "Tastatur",
