@@ -1,6 +1,7 @@
 import Foundation
 import IOKit
 import IOKit.hid
+import IOUSBHost
 
 enum TransportError: Error, CustomStringConvertible {
     case notFound
@@ -24,6 +25,36 @@ enum TransportError: Error, CustomStringConvertible {
 /// button events coming back. IOKit wants the report ID separately from the
 /// payload, so `write` splits the packet and the input callback rebuilds it.
 final class Transport {
+    /// Resets the USB port of a device of this vendor and lets macOS
+    /// enumerate it again, as unplugging it would. Nothing is sent to the
+    /// device itself. No session of this process may be open on it: the
+    /// reset takes the device. `locationID` picks one when several match.
+    static func resetUSB(productID: Int, locationID: Int? = nil) -> Error? {
+        var it: io_iterator_t = 0
+        let match = IOServiceMatching("IOUSBHostDevice") as NSMutableDictionary
+        match["idVendor"] = vendorID
+        match["idProduct"] = productID
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, match, &it) == KERN_SUCCESS else { return TransportError.notFound }
+        defer { IOObjectRelease(it) }
+        while case let s = IOIteratorNext(it), s != 0 {
+            defer { IOObjectRelease(s) }
+            let location = IORegistryEntryCreateCFProperty(s, "locationID" as CFString, kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? Int
+            guard locationID == nil || location == locationID else { continue }
+            do {
+                let device = try IOUSBHostDevice(__ioService: s, options: [], queue: nil, interestHandler: nil)
+                // After a successful reset the object has no connection left;
+                // destroy only releases what is still there.
+                defer { device.destroy() }
+                try device.reset()
+                return nil
+            } catch {
+                return error
+            }
+        }
+        return TransportError.notFound
+    }
+
     static let vendorID = 0x3282
     static let productID = 0x0001
     static let vendorUsagePage = 0xFF00

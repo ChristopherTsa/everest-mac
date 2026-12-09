@@ -226,6 +226,13 @@ enum Daemon {
         DialVolume.start(log: log)
 
         var waiting: String?
+        // After a Mac wake the keyboard sometimes stops answering on its
+        // vendor channel, `11 00` included, until it is replugged. A run of
+        // unanswered attempts gets a USB reset instead, as a replug would;
+        // two per run at most, so a keyboard that never answers is not
+        // reset again and again.
+        var unanswered = 0
+        var resets = 0
         // This loop runs on the main thread with no run loop to drain
         // autoreleased objects: each pass has its own pool, or every attempt
         // and every session tick piles up for the life of the process.
@@ -239,10 +246,23 @@ enum Daemon {
                 // replug after a firmware update is picked up.
                 let why = error is Keyboard.OpenError ? "keyboard left alone — \(error)" : "keyboard not found — waiting for it"
                 if waiting != why { log(why); waiting = why }
+                if case Keyboard.OpenError.firmwareUnreadable = error { unanswered += 1 } else { unanswered = 0 }
+                if unanswered >= 5, resets < 2, !FlashBusy.active {
+                    unanswered = 0
+                    resets += 1
+                    if let error = Transport.resetUSB(productID: Transport.productID) {
+                        log("keyboard USB reset refused — \(error.localizedDescription)")
+                    } else {
+                        log("keyboard did not answer — USB reset, as a replug would")
+                        waiting = nil
+                    }
+                }
                 Thread.sleep(forTimeInterval: error is Keyboard.OpenError ? 3 : 1)
                 return
             }
             waiting = nil
+            unanswered = 0
+            resets = 0
             log("keyboard connected")
             session(kb, verbose: verbose)
             KeyRate.stop()
