@@ -225,18 +225,93 @@ enum Daemon {
         // The dial's Volume menu: 2 % per notch, as the dial counts.
         DialVolume.start(log: log)
 
+        // Track active session so PowerMonitor can wait briefly for `kb.close()`
+        // before acknowledging system sleep.
+        let sessionLock = NSLock()
+        var inSession = false
+        var sleepWaiter: DispatchSemaphore?
+
+        PowerMonitor.shared.start(log: log) {
+            let sem: DispatchSemaphore? = sessionLock.withLock {
+                guard inSession else { return nil }
+                let s = DispatchSemaphore(value: 0)
+                sleepWaiter = s
+                return s
+            }
+            _ = sem?.wait(timeout: .now() + 0.6)
+            sessionLock.withLock { sleepWaiter = nil }
+        }
+
         var waiting: String?
-        // After a Mac wake the keyboard sometimes stops answering on its
-        // vendor channel, `11 00` included, until it is replugged. A run of
-        // unanswered attempts gets a USB reset instead, as a replug would;
-        // two per run at most, so a keyboard that never answers is not
-        // reset again and again.
-        var unanswered = 0
-        var resets = 0
+        // Settle once on fresh startup (e.g. launched by Hammerspoon 2 s after
+        // USB plug) and again after any unplug/replug, because the Everest Max
+        // MCU needs ~4–6 s after USB attach before its vendor channel answers.
+        var needsSettle = true
+        var unreadableCount = 0
+        var unreadableBackoff: TimeInterval = 3
+        var lastPublished: KeyboardState?
+
+        func publish(_ state: KeyboardState) {
+            if let prev = lastPublished {
+                var a = prev; a.updatedAt = 0
+                var b = state; b.updatedAt = 0
+                if a == b { return }
+            }
+            lastPublished = state
+            state.publish()
+        }
+
+        func publishSleeping() {
+            if lastPublished?.status == .sleeping { return }
+            var s = lastPublished ?? KeyboardState(status: .sleeping)
+            s.status = .sleeping
+            s.pid = getpid()
+            s.updatedAt = Date().timeIntervalSince1970
+            publish(s)
+        }
+
+        // Wait up to `seconds` in small slices so sleep or unplug interrupts immediately.
+        func settle(_ seconds: TimeInterval) -> Bool {
+            let until = Date().addingTimeInterval(seconds)
+            while Date() < until {
+                if PowerMonitor.shared.isPaused || !Keyboard.isPresent { return false }
+                Thread.sleep(forTimeInterval: min(0.2, max(0.02, until.timeIntervalSinceNow)))
+            }
+            return !PowerMonitor.shared.isPaused && Keyboard.isPresent
+        }
+
         // This loop runs on the main thread with no run loop to drain
         // autoreleased objects: each pass has its own pool, or every attempt
         // and every session tick piles up for the life of the process.
         while true { autoreleasepool {
+            if PowerMonitor.shared.isPaused {
+                publishSleeping()
+                unreadableCount = 0
+                unreadableBackoff = 3
+                Thread.sleep(forTimeInterval: 0.25)
+                return
+            }
+            if FlashBusy.active {
+                Thread.sleep(forTimeInterval: 0.5)
+                return
+            }
+            guard Keyboard.isPresent else {
+                let why = "keyboard not found — waiting for it"
+                if waiting != why { log(why); waiting = why }
+                publish(KeyboardState(status: .absent))
+                needsSettle = true
+                unreadableCount = 0
+                unreadableBackoff = 3
+                Thread.sleep(forTimeInterval: 1)
+                return
+            }
+            // Give a freshly plugged keyboard time to initialise its MCU,
+            // magnetic numpad, and media dock before opening the vendor channel.
+            if needsSettle {
+                needsSettle = false
+                if !settle(2.0) { return }
+            }
+
             let kb: Keyboard
             do {
                 kb = try Keyboard()
@@ -244,48 +319,77 @@ enum Daemon {
                 // Not found, or found but on a firmware this code was not
                 // tested with: say which, once, and keep checking so that a
                 // replug after a firmware update is picked up.
-                let why = error is Keyboard.OpenError ? "keyboard left alone — \(error)" : "keyboard not found — waiting for it"
-                if waiting != why { log(why); waiting = why }
-                if case Keyboard.OpenError.firmwareUnreadable = error { unanswered += 1 } else { unanswered = 0 }
-                if unanswered >= 5, resets < 2, !FlashBusy.active {
-                    unanswered = 0
-                    resets += 1
-                    if let error = Transport.resetUSB(productID: Transport.productID) {
-                        log("keyboard USB reset refused — \(error.localizedDescription)")
-                    } else {
-                        log("keyboard did not answer — USB reset, as a replug would")
-                        waiting = nil
+                switch error {
+                case Keyboard.OpenError.unsupportedFirmware(let v):
+                    let why = "keyboard left alone — \(error)"
+                    if waiting != why { log(why); waiting = why }
+                    publish(KeyboardState(status: .unsupported, firmware: String(format: "%x", v)))
+                    Thread.sleep(forTimeInterval: 5)
+                case Keyboard.OpenError.firmwareUnreadable:
+                    unreadableCount += 1
+                    // One quiet retry covers a keyboard still booting after
+                    // USB attach without flashing the "firmware unreadable" screen.
+                    if unreadableCount < 2 {
+                        Thread.sleep(forTimeInterval: 2)
+                        return
                     }
+                    let why = "keyboard left alone — \(error)"
+                    if waiting != why { log(why); waiting = why }
+                    publish(KeyboardState(status: .unreadable))
+                    Thread.sleep(forTimeInterval: unreadableBackoff)
+                    unreadableBackoff = min(10, unreadableBackoff + 2)
+                default:
+                    let why = "keyboard not found — waiting for it"
+                    if waiting != why { log(why); waiting = why }
+                    publish(KeyboardState(status: .absent))
+                    Thread.sleep(forTimeInterval: 1)
                 }
-                Thread.sleep(forTimeInterval: error is Keyboard.OpenError ? 3 : 1)
                 return
             }
             waiting = nil
-            unanswered = 0
-            resets = 0
+            unreadableCount = 0
+            unreadableBackoff = 3
             log("keyboard connected")
-            session(kb, verbose: verbose)
+            sessionLock.withLock { inSession = true }
+            let pausedForSleep = session(kb, verbose: verbose, publish: publish)
             KeyRate.stop()
             ActiveProfile.current = nil
             kb.close()
-            log("keyboard connection lost — reconnecting")
-            Thread.sleep(forTimeInterval: 1)
+            sessionLock.withLock {
+                inSession = false
+                sleepWaiter?.signal()
+                sleepWaiter = nil
+            }
+            if pausedForSleep {
+                log("keyboard paused for system sleep")
+                publishSleeping()
+            } else {
+                log("keyboard connection lost — reconnecting")
+                if !Keyboard.isPresent {
+                    publish(KeyboardState(status: .absent))
+                    needsSettle = true
+                }
+                Thread.sleep(forTimeInterval: 1)
+            }
         } }
     }
 
-    /// One connection's worth of work; returns when the keyboard is gone.
-    private static func session(_ kb: Keyboard, verbose: Bool) {
+    /// One connection's worth of work; returns true when paused for system
+    /// sleep, false when the keyboard stopped answering or was unplugged.
+    private static func session(_ kb: Keyboard, verbose: Bool, publish: (KeyboardState) -> Void) -> Bool {
         var cfg = Config.load()
-        kb.wake()
+        let connectedAt = Date()
 
         // The keyboard's own D1–D4 shortcuts would fire next to our actions.
-        // Each neutralisation writes the key-action flash, so once per
-        // profile and connection is enough.
-        var neutralised = Set<Int>()
+        // Each neutralisation writes flash, so persist which profiles are
+        // already neutralised and avoid rewriting flash on every reconnect.
+        var neutralised = NeutralisedProfiles.all()
         func neutralise(_ profile: Int) {
             guard !cfg.keepFlashActions, !neutralised.contains(profile) else { return }
-            kb.neutraliseKeyActions()
-            neutralised.insert(profile)
+            if kb.neutraliseKeyActions() {
+                neutralised.insert(profile)
+                NeutralisedProfiles.mark(profile)
+            }
         }
 
         // A switch made on the keyboard (dial menu, profile key) lands on the
@@ -300,16 +404,39 @@ enum Daemon {
 
         var isDigitalClock: Bool { cfg.clockStyle == "digital" }
 
-        if cfg.applyClockOnStart {
-            kb.setTime(style: isDigitalClock ? 0x01 : 0x00,
-                       twelveHour: cfg.clockFormat == "12h")
+        // Read the keyboard's state and board settings once up front.
+        let initialState = kb.state()
+        let indLed = kb.getIndicatorLed()
+        let gmOpts = kb.getGameMode()
+        let gmStatus = kb.getGameModeStatus()
+        let boardSettingsStamp = Date().timeIntervalSince1970
+
+        var debouncer = ArrangementDebouncer(requiredCount: 3)
+        if let initArr = initialState?.arrangement, let confirmed = debouncer.observe(initArr) {
+            AttachedFile.write(confirmed)
+            func side(_ on: Bool, _ left: Bool) -> String { on ? (left ? "left" : "right") : "unplugged" }
+            log("modules: numpad \(side(confirmed.numpadAttached, confirmed.numpadLeft)), dock \(side(confirmed.dockAttached, confirmed.dockLeft))")
         }
+
+        var currentSnapshot = KeyboardState(
+            status: .connected,
+            firmware: kb.firmwareVersion.map { String(format: "%x", $0) },
+            layoutCode: kb.layoutCode,
+            dialMode: initialState?.knownDialMenuName,
+            arrangement: debouncer.published ?? cfg.lastArrangement,
+            dialSettings: initialState?.dialSettings,
+            indicatorLedsOn: indLed,
+            gameModeOptions: gmOpts?.rawValue,
+            gameModeActive: gmStatus,
+            boardSettingsReadAt: boardSettingsStamp
+        )
+        publish(currentSnapshot)
 
         // The keyboard's active profile — changed from the dial or by us.
         // Night mode as last applied to the keyboard's lighting; nil after a
         // profile change (switching profile restores the profile's lighting).
         var nightApplied: Bool? = false
-        var profile = Int(kb.currentProfile()) {
+        var profile = Int(kb.activeProfile ?? kb.currentProfile()) {
             didSet { ActiveProfile.current = profile; ActiveProfileFile.write(profile); nightApplied = nil }
         }
         ActiveProfile.current = profile
@@ -321,8 +448,9 @@ enum Daemon {
         if !NightMode.active {
             let own = cfg.profileIndex(profile).map { ProfileSwitch.slot(for: cfg.profiles[$0]) } ?? 0
             let off = FirmwareLighting.Effect.off.slot
-            if kb.state().flatMap({ Proto.displayBytes($0.raw) }) == Proto.displaysOff
-                || (own != off && kb.lightingSlot() == off) {
+            let currentSlot = kb.activeLightingSlot ?? kb.lightingSlot()
+            if initialState.flatMap({ Proto.displayBytes($0.raw) }) == Proto.displaysOff
+                || (own != off && currentSlot == off) {
                 nightApplied = true
                 wasDarkRecovery = true
             }
@@ -336,20 +464,32 @@ enum Daemon {
         // The daemon is the one process that sets profiles up (two at once
         // wiped the keyboard). It may leave the keyboard on a new profile;
         // sync `profile` before neutralising or applying display settings.
-        var profilesPrepared = ProfileSwitch.prepareProfiles(cfg, keyboard: kb, report: log)
-        if let actual = kb.knownProfile().map(Int.init), actual != profile {
-            profile = actual
-            if wasDarkRecovery && !NightMode.active { nightApplied = true }
+        let hadProfilesToSetUp = !ProfileSwitch.profilesNeedingSetUp(cfg, dockList: initialState?.dockProfiles ?? [], ready: ProfileSwitch.readyProfiles()).isEmpty
+        var profilesPrepared = ProfileSwitch.prepareProfiles(cfg, keyboard: kb, initialState: initialState, report: log)
+        if !profilesPrepared || hadProfilesToSetUp {
+            if let actual = kb.knownProfile().map(Int.init), actual != profile {
+                profile = actual
+                if wasDarkRecovery && !NightMode.active { nightApplied = true }
+            }
         }
         if !NightMode.active && nightApplied != true {
-            _ = kb.setDisplayBytes(Proto.displayBrightnessBytes(for: cfg))
+            let wantedDisplays = Proto.displayBrightnessBytes(for: cfg)
+            let currentDisplays = initialState.flatMap { $0.raw.count >= 33 ? Array($0.raw[23...32]) : nil }
+            if currentDisplays != wantedDisplays {
+                _ = kb.setDisplayBytes(wantedDisplays)
+            }
             let startMode = cfg.profileIndex(profile).flatMap { cfg.profiles[$0].dialMode } ?? cfg.mainDisplayMode
             if let mode = Proto.MainMode(rawValue: startMode) {
-                kb.setMainMode(mode, digitalClock: isDigitalClock)
+                let wantedNibble = mode.menuByte(digitalClock: isDigitalClock) & 0xF0
+                let currentNibble = initialState.map { $0.modeByte & 0xF0 }
+                if currentNibble != wantedNibble {
+                    kb.setMainMode(mode, digitalClock: isDigitalClock)
+                }
             }
         }
         var lastPrepareTry = Date()
-        var lastProfileQuery = Date()
+        var lastKeepalive = Date()
+        var lastProfileQuery = Date().addingTimeInterval(-0.5)
         var lastFrontCheck = Date.distantPast
         let switcher = AutoSwitcher()
         neutralise(profile)
@@ -357,10 +497,13 @@ enum Daemon {
 
         var lastButton: Int? = nil
         var lastAction = Date.distantPast
+        // Defer initial clock write briefly after connect (mirroring Base Camp's
+        // post-plug grace period), then sync every 10 minutes.
+        var pendingInitialClock = cfg.applyClockOnStart
         var lastClock = Date()
         var lastMetrics = Date.distantPast
         // What the dial shows (FW_EXTEND_INFO byMMDockMenuIndex, `11 14` byte 6).
-        var dockMenu: UInt8?
+        var dockMenu: UInt8? = initialState.flatMap { $0.raw.count > 6 ? $0.raw[6] : nil }
         var lastSent: MetricsSample?
         var lastSentWrite = Date.distantPast
         if cfg.monitorMode { KeyRate.start(log: log) }
@@ -369,14 +512,13 @@ enum Daemon {
         var lastBrightnessRead = Date.distantPast
         var wasOnBrightnessMenu = false
         var lastDialBrightness: Int?
-        // Modules attached and their sides, as last published for the app.
-        var attached: LedLayout.Arrangement?
         // D keys showing the cover of the track Spotify plays.
         var lastNowPlayingPoll = Date.distantPast
         var playing: NowPlaying.Track?
         var playingSince = Date()
         var coverOnKey: [Int: String] = [:]   // profile * 10 + key → track id
         var nowPlayingError: Int?
+        var exitedForSleep = false
 
         log("listening — \(cfg.buttons(for: profile).enumerated().map { "D\($0.offset + 1): \($0.element.name ?? $0.element.action.type.rawValue)" }.joined(separator: ", "))")
 
@@ -386,10 +528,105 @@ enum Daemon {
         var configStamp = configDate()
         var lastConfigCheck = Date()
 
-        // One pass of the session; false once the keyboard is gone. Each pass
-        // drains its own autorelease pool (see `listen`): the front-app
-        // query, the marker and config stat calls all autorelease objects.
+        func handlePacket(_ packet: [UInt8], now: Date) {
+            if verbose {
+                stderr("rx \(packet.prefix(16).map { String(format: "%02x", $0) }.joined(separator: " "))")
+            }
+            if packet[0] == 0x11 && packet.count > 1 && (packet[1] == 0x14 || packet[1] == 0x00) { lastReply = now }
+            if packet[0] == 0x11, packet.count > 6, packet[1] == 0x14, packet[3] == 0x00 {
+                dockMenu = packet[6]
+                let st = DeviceState(raw: packet)
+                var snapshotChanged = false
+                if let modeName = st.knownDialMenuName, currentSnapshot.dialMode != modeName {
+                    currentSnapshot.dialMode = modeName
+                    snapshotChanged = true
+                }
+                if let ds = st.dialSettings, currentSnapshot.dialSettings != ds {
+                    currentSnapshot.dialSettings = ds
+                    snapshotChanged = true
+                }
+                // Debounce attached-module changes so a transient wake/boot
+                // glitch does not rewrite `attached.json` or `config.json`.
+                if let a = st.arrangement, let confirmed = debouncer.observe(a) {
+                    AttachedFile.write(confirmed)
+                    currentSnapshot.arrangement = confirmed
+                    snapshotChanged = true
+                    func side(_ on: Bool, _ left: Bool) -> String { on ? (left ? "left" : "right") : "unplugged" }
+                    log("modules: numpad \(side(confirmed.numpadAttached, confirmed.numpadLeft)), dock \(side(confirmed.dockAttached, confirmed.dockLeft))")
+                }
+                if snapshotChanged {
+                    currentSnapshot.updatedAt = now.timeIntervalSince1970
+                    publish(currentSnapshot)
+                }
+            }
+            // Only in an actual night: at start, `nightApplied` is also
+            // true for a keyboard left dark by an ended night, so that the
+            // next check runs the morning steps.
+            if nightApplied == true, packet.count >= 33, packet[0] == 0x11, packet[1] == 0x14,
+               Proto.displayBytes(packet) != Proto.displaysOff, displaysFixes < 3, NightMode.active {
+                displaysFixes += 1
+                log("night mode: the keyboard's screens are on — dark again")
+                nightApplied = nil   // the night steps again, at the next check
+            }
+            // The dial falls back to the picture (the Mountain logo) after
+            // a power-up or its own screensaver. When the screensaver is off
+            // and the chosen mode is not the picture, put it back, at most
+            // every 10 s. Other modes picked on the dial itself are left alone.
+            if packet[0] == 0x11, packet.count > 10, packet[1] == 0x14, !NightMode.active,
+               (packet[10] & Proto.screensaverBit) == 0,
+               DeviceState(raw: packet).mainMode == .image,
+               now.timeIntervalSince(lastDialFix) >= 10 {
+                let wanted = cfg.profileIndex(profile).flatMap { cfg.profiles[$0].dialMode } ?? cfg.mainDisplayMode
+                if let mode = Proto.MainMode(rawValue: wanted), mode != .image {
+                    lastDialFix = now
+                    kb.setMainMode(mode, digitalClock: isDigitalClock)
+                    log("dial: back to \(mode.rawValue) (the keyboard showed the picture)")
+                }
+            }
+            if packet[0] == 0x11 && packet.count > 10 && packet[1] == 0x00, (1...5).contains(packet[10]) {
+                let p = Int(packet[10])
+                if p != profile {
+                    profile = p
+                    lastDialBrightness = nil
+                    log("profile \(p) active (from the keyboard)")
+                    neutralise(p)
+                    if !NightMode.active {
+                        // Byte 11 is the active lighting slot. When it is
+                        // already the profile's (the app switched and sent the
+                        // effect), sending it again only makes the LEDs blink.
+                        let reportedSlot = packet.count > 11 ? packet[11] : 0xFF
+                        let wantedSlot = cfg.profileIndex(p).map { ProfileSwitch.slot(for: cfg.profiles[$0]) }
+                        if let i = cfg.profileIndex(p), let raw = cfg.profiles[i].dialMode,
+                           let mode = Proto.MainMode(rawValue: raw) {
+                            kb.setMainMode(mode, digitalClock: isDigitalClock)
+                        }
+                        if reportedSlot != wantedSlot { relight(p) }
+                    }
+                }
+            }
+            guard packet[0] == 0x01 else { return }
+            let pressed = DeviceState.pressedButton(in: packet)
+            if let p = pressed, p != lastButton, now.timeIntervalSince(lastAction) >= 0.8 {
+                lastAction = now
+                let btn = cfg.buttons(for: profile)[p]
+                if let i = cfg.profileIndex(profile), cfg.profiles[i].dKeysOff == true {
+                    log("D\(p + 1) pressed — ignored (D1–D4 off on this profile)")
+                } else {
+                    log("D\(p + 1) pressed — \(btn.name ?? btn.action.type.rawValue): \(btn.action.value)")
+                    ActionRunner.run(btn.action)
+                }
+            }
+            lastButton = pressed
+        }
+
+        // One pass of the session; false once the keyboard is gone or sleeping.
         func tick() -> Bool {
+            if PowerMonitor.shared.isPaused {
+                exitedForSleep = true
+                return false
+            }
+            if !Keyboard.isPresent { return false }
+
             let now = Date()
 
             // A picture upload owns the channel: stay quiet until it is done.
@@ -399,17 +636,50 @@ enum Daemon {
                 return true
             }
 
-            // A failed write means the device is gone (unplugged, or the
-            // USB port reset): drop the session and reconnect.
-            do {
-                try kb.transport.write(Proto.keepalive)
-
-                // Follow the dial's Profile menu.
-                if now.timeIntervalSince(lastProfileQuery) >= 0.25 {
-                    lastProfileQuery = now
-                    try kb.transport.write(Proto.packet([0x11, 0x00]))
+            // One command at a time on the keyboard's single command buffer,
+            // alternating `11 14` (1 Hz) and `11 00` (1 Hz, 0.5 s offset),
+            // always waiting for the reply before releasing the channel lock.
+            if now.timeIntervalSince(lastKeepalive) >= 1.0 {
+                if let token = KeyboardLock.tryLock() {
+                    defer { token.release() }
+                    lastKeepalive = now
+                    while let queued = kb.takeHeldEvent() ?? kb.transport.read(timeout: 0) {
+                        handlePacket(queued, now: now)
+                    }
+                    do {
+                        try kb.transport.write(Proto.keepalive)
+                    } catch {
+                        return false
+                    }
+                    if let r = kb.waitReply(0x14, timeout: 0.5) {
+                        handlePacket(r, now: Date())
+                    }
+                } else {
+                    lastReply = now
                 }
-            } catch {
+            } else if now.timeIntervalSince(lastProfileQuery) >= 1.0,
+                      now.timeIntervalSince(lastKeepalive) >= 0.45 {
+                if let token = KeyboardLock.tryLock() {
+                    defer { token.release() }
+                    lastProfileQuery = now
+                    while let queued = kb.takeHeldEvent() ?? kb.transport.read(timeout: 0) {
+                        handlePacket(queued, now: now)
+                    }
+                    do {
+                        try kb.transport.write(Proto.packet([0x11, 0x00]))
+                    } catch {
+                        return false
+                    }
+                    if let r = kb.waitReply(0x00, timeout: 0.5) {
+                        handlePacket(r, now: Date())
+                    }
+                } else {
+                    lastReply = now
+                }
+            }
+
+            if PowerMonitor.shared.isPaused {
+                exitedForSleep = true
                 return false
             }
 
@@ -516,99 +786,35 @@ enum Daemon {
                 }
             }
 
-            // Drain everything the keyboard has to say, key presses that
-            // came in while a command waited for its reply first.
-            while let packet = kb.takeHeldEvent() ?? kb.transport.read(timeout: 0.05) {
-                if verbose {
-                    stderr("rx \(packet.prefix(16).map { String(format: "%02x", $0) }.joined(separator: " "))")
-                }
-                if packet[0] == 0x11 && packet.count > 1 && (packet[1] == 0x14 || packet[1] == 0x00) { lastReply = now }
-                if packet[0] == 0x11, packet.count > 6, packet[1] == 0x14, packet[3] == 0x00 { dockMenu = packet[6] }
-                // A numpad or dock plugged, unplugged or moved to the other
-                // side: tell the app, which draws the board as it is.
-                if packet[0] == 0x11, packet.count > 20, packet[1] == 0x14, packet[3] == 0x00,
-                   let a = DeviceState(raw: packet).arrangement, a != attached {
-                    attached = a
-                    AttachedFile.write(a)
-                    func side(_ on: Bool, _ left: Bool) -> String { on ? (left ? "left" : "right") : "unplugged" }
-                    log("modules: numpad \(side(a.numpadAttached, a.numpadLeft)), dock \(side(a.dockAttached, a.dockLeft))")
-                }
-                // Only in an actual night: at start, `nightApplied` is also
-                // true for a keyboard left dark by an ended night, so that the
-                // next check runs the morning steps.
-                if nightApplied == true, packet.count >= 33, packet[0] == 0x11, packet[1] == 0x14,
-                   Proto.displayBytes(packet) != Proto.displaysOff, displaysFixes < 3, NightMode.active {
-                    displaysFixes += 1
-                    log("night mode: the keyboard's screens are on — dark again")
-                    nightApplied = nil   // the night steps again, at the next check
-                }
-                // The dial falls back to the picture (the Mountain logo) after
-                // a power-up or its own screensaver. When the screensaver is off
-                // and the chosen mode is not the picture, put it back, at most
-                // every 10 s. Other modes picked on the dial itself are left alone.
-                if packet[0] == 0x11, packet.count > 10, packet[1] == 0x14, !NightMode.active,
-                   (packet[10] & Proto.screensaverBit) == 0,
-                   DeviceState(raw: packet).mainMode == .image,
-                   now.timeIntervalSince(lastDialFix) >= 10 {
-                    let wanted = cfg.profileIndex(profile).flatMap { cfg.profiles[$0].dialMode } ?? cfg.mainDisplayMode
-                    if let mode = Proto.MainMode(rawValue: wanted), mode != .image {
-                        lastDialFix = now
-                        kb.setMainMode(mode, digitalClock: isDigitalClock)
-                        log("dial: back to \(mode.rawValue) (the keyboard showed the picture)")
-                    }
-                }
-                if packet[0] == 0x11 && packet.count > 10 && packet[1] == 0x00, (1...5).contains(packet[10]) {
-                    let p = Int(packet[10])
-                    if p != profile {
-                        profile = p
-                        lastDialBrightness = nil
-                        log("profile \(p) active (from the keyboard)")
-                        neutralise(p)
-                        if !NightMode.active {
-                            // Byte 11 is the active lighting slot. When it is
-                            // already the profile's (the app switched and sent the
-                            // effect), sending it again only makes the LEDs blink.
-                            let reportedSlot = packet.count > 11 ? packet[11] : 0xFF
-                            let wantedSlot = cfg.profileIndex(p).map { ProfileSwitch.slot(for: cfg.profiles[$0]) }
-                            if let i = cfg.profileIndex(p), let raw = cfg.profiles[i].dialMode,
-                               let mode = Proto.MainMode(rawValue: raw) {
-                                kb.setMainMode(mode, digitalClock: isDigitalClock)
-                            }
-                            if reportedSlot != wantedSlot { relight(p) }
-                        }
-                    }
-                }
-                guard packet[0] == 0x01 else { continue }
-                let pressed = DeviceState.pressedButton(in: packet)
-                if let p = pressed, p != lastButton, now.timeIntervalSince(lastAction) >= 0.8 {
-                    lastAction = now
-                    let btn = cfg.buttons(for: profile)[p]
-                    if let i = cfg.profileIndex(profile), cfg.profiles[i].dKeysOff == true {
-                        log("D\(p + 1) pressed — ignored (D1–D4 off on this profile)")
-                    } else {
-                        log("D\(p + 1) pressed — \(btn.name ?? btn.action.type.rawValue): \(btn.action.value)")
-                        ActionRunner.run(btn.action)
-                    }
-                }
-                lastButton = pressed
+            // Passively drain any incoming events (D1–D4 `0x01` reports arrive
+            // asynchronously on interrupt IN without sending any query).
+            var drained = false
+            while let packet = kb.takeHeldEvent() ?? kb.transport.read(timeout: drained ? 0.01 : 0.08) {
+                drained = true
+                handlePacket(packet, now: Date())
             }
 
-            // The keyboard answers the keep-alive every second; silence for
-            // 6 s means the handle is stale (e.g. replugged on another port).
+            // The keyboard answers the 1 Hz keep-alive; silence for 6 s while
+            // awake and unlocked means the handle is stale.
             if now.timeIntervalSince(lastReply) > 6 { return false }
 
-            if cfg.monitorMode, now.timeIntervalSince(lastMetrics) >= 0.5 {
+            if cfg.monitorMode, now.timeIntervalSince(lastMetrics) >= 1.0 {
                 lastMetrics = now
                 let m = Metrics.latest()
                 // As Base Camp: only the value the dial shows (CPU 0x61, GPU
-                // 0x62, disk 0x63, network 0x64, RAM 0x65, APM 0x71); all of
-                // them while the menu is not known yet.
-                let values: [(menu: UInt8, index: UInt8, value: () -> Int)] = [
-                    (0x61, 0, { Int(m.cpu) }), (0x62, 1, { Int(m.gpu) }), (0x63, 2, { Int(m.disk) }),
-                    (0x64, 3, { Int(m.networkMBs) }), (0x65, 4, { Int(m.ram) }), (0x71, 5, { KeyRate.perMinute }),
-                ]
-                for v in values where dockMenu == nil ? v.index < 5 : dockMenu == v.menu {
-                    kb.sendMetric(index: v.index, value: v.value())
+                // 0x62, disk 0x63, network 0x64, RAM 0x65, APM 0x71); wait
+                // until the menu is known rather than broadcasting all five.
+                if let menu = dockMenu {
+                    let values: [(menu: UInt8, index: UInt8, value: () -> Int)] = [
+                        (0x61, 0, { Int(m.cpu) }), (0x62, 1, { Int(m.gpu) }), (0x63, 2, { Int(m.disk) }),
+                        (0x64, 3, { Int(m.networkMBs) }), (0x65, 4, { Int(m.ram) }), (0x71, 5, { KeyRate.perMinute }),
+                    ]
+                    for v in values where menu == v.menu {
+                        kb.sendMetric(index: v.index, value: v.value())
+                    }
+                    // As Base Camp: the volume only while the dial is on its
+                    // Volume menu (0x41).
+                    if menu == Proto.volumeMenu, let v = m.volumeLevel { kb.sendVolume(v) }
                 }
                 // The app previews these, not values of its own sampling.
                 var sent = m
@@ -618,9 +824,6 @@ enum Daemon {
                     lastSent = sent
                     lastSentWrite = now
                 }
-                // As Base Camp: the volume only while the dial is on its
-                // Volume menu (0x41).
-                if dockMenu == Proto.volumeMenu, let v = m.volumeLevel { kb.sendVolume(v) }
             }
 
             // The dial's Brightness menu changes the active effect's brightness
@@ -731,17 +934,22 @@ enum Daemon {
                 }
             }
 
-            if now.timeIntervalSince(lastClock) >= 60 {
+            if pendingInitialClock, now.timeIntervalSince(connectedAt) >= 5 {
+                pendingInitialClock = false
                 lastClock = now
-                kb.setTime(style: cfg.clockStyle == "digital" ? 0x01 : 0x00,
+                kb.setTime(style: isDigitalClock ? 0x01 : 0x00,
+                           twelveHour: cfg.clockFormat == "12h")
+            } else if !pendingInitialClock, now.timeIntervalSince(lastClock) >= 600 {
+                lastClock = now
+                kb.setTime(style: isDigitalClock ? 0x01 : 0x00,
                            twelveHour: cfg.clockFormat == "12h")
             }
 
-            Thread.sleep(forTimeInterval: 0.15)
             return true
         }
         while autoreleasepool(invoking: tick) {}
         DialVolume.setActive(false)
+        return exitedForSleep
     }
 
     /// `everest sniff [seconds]` — raw packet dump, for reverse engineering

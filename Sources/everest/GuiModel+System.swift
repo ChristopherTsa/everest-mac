@@ -156,25 +156,28 @@ extension EverestModel {
     func recover() {
         report("\(tr("status.recovering"))…")
         device.async { [weak self] in
-            guard let kb = try? Keyboard(allowUnsupported: true) else {
-                DispatchQueue.main.async { self?.report(tr("device.keyboardUnavailable"), error: true) }
-                return
-            }
-            kb.recover()
-            kb.close()
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.unreadableStreak = 0
-                self.firmwareBlock = nil
-                self.report(tr("status.recoverySent"))
-                self.refreshDevice()
+            KeyboardLock.withLock(timeout: 10) {
+                guard let kb = try? Keyboard(allowUnsupported: true) else {
+                    DispatchQueue.main.async { self?.report(tr("device.keyboardUnavailable"), error: true) }
+                    return
+                }
+                kb.recover()
+                kb.close()
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.unreadableStreak = 0
+                    self.firmwareBlock = nil
+                    self.report(tr("status.recoverySent"))
+                    if !self.daemonRunning { self.refreshDevice() }
+                }
             }
         }
     }
 
     func clearFlashActions() {
+        let slot = config.selectedProfile
         runDevice(tr("status.cleaning")) { kb in
-            kb.neutraliseKeyActions()
+            if kb.neutraliseKeyActions() { NeutralisedProfiles.mark(slot) }
             return tr("status.leftoversCleared")
         }
     }

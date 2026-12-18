@@ -605,7 +605,7 @@ final class LedPlayer {
             while self.running { autoreleasepool {
                 // An upload or a profile set-up owns the channel; at night the
                 // keys stay dark. Wait without opening the keyboard.
-                if FlashBusy.active || NightMode.active { Thread.sleep(forTimeInterval: 0.5); return }
+                if FlashBusy.active || NightMode.active || !Keyboard.isPresent { Thread.sleep(forTimeInterval: 0.5); return }
                 guard let kb = try? Keyboard() else {
                     if !announced { self.onConnection?(false); announced = true }
                     Thread.sleep(forTimeInterval: 1)
@@ -614,18 +614,19 @@ final class LedPlayer {
                 if announced || !connectedOnce { self.onConnection?(true) }
                 connectedOnce = true
                 announced = false
-                kb.wake()
                 let stream = FrameStream(keyboard: kb)
-                stream.prepare()
-                // Keep a frame of this effect in slot 6's flash: entering the
-                // profile from the dial then shows it at once, not an old
-                // picture, while the player starts. Once per profile and
-                // effect (SaveFlash writes the flash).
-                if let p = stream.profile, Slot6Frame.needsSave(profile: Int(p), effect: self.currentEffect) {
-                    let effect = self.currentEffect
-                    stream.push(LedRenderer.render(effect, time: 0))
-                    kb.send(FirmwareLighting.saveFlash(slot: 6), wait: 1.3)
-                    Slot6Frame.saved(profile: Int(p), effect: effect)
+                KeyboardLock.withLock(timeout: 5) {
+                    stream.prepare()
+                    // Keep a frame of this effect in slot 6's flash: entering the
+                    // profile from the dial then shows it at once, not an old
+                    // picture, while the player starts. Once per profile and
+                    // effect (SaveFlash writes the flash).
+                    if let p = stream.profile, Slot6Frame.needsSave(profile: Int(p), effect: self.currentEffect) {
+                        let effect = self.currentEffect
+                        stream.push(LedRenderer.render(effect, time: 0))
+                        kb.send(FirmwareLighting.saveFlash(slot: 6), wait: 1.3)
+                        Slot6Frame.saved(profile: Int(p), effect: effect)
+                    }
                 }
                 var failures = 0
                 while self.running && failures < 5 { autoreleasepool {
@@ -639,7 +640,9 @@ final class LedPlayer {
                     let frameStart = Date()
                     let frame = LedRenderer.render(self.currentEffect, time: frameStart.timeIntervalSince(t0))
                     self.lock.lock(); self.lastFrame = frame; self.lock.unlock()
-                    failures = stream.push(frame) ? 0 : failures + 1
+                    if let pushed = KeyboardLock.withLock(timeout: 0.25, { stream.push(frame) }) {
+                        failures = pushed ? 0 : failures + 1
+                    }
                     if stats {
                         frames += 1
                         let dt = Date().timeIntervalSince(statsStart)

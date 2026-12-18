@@ -170,6 +170,12 @@ extension EverestModel {
             let started = Date()
             do {
                 let bytes = try ImageTools.rgb565(path: url.path, width: Keyboard.iconW, height: Keyboard.iconH)
+                guard let token = KeyboardLock.acquire(timeout: 30) else {
+                    throw NSError(domain: "everest", code: 1, userInfo: [NSLocalizedDescriptionKey: tr("device.keyboardMissing")])
+                }
+                defer { token.release() }
+                FlashBusy.set()
+                defer { FlashBusy.clear() }
                 guard let kb = try? Keyboard() else {
                     throw NSError(domain: "everest", code: 1, userInfo: [NSLocalizedDescriptionKey: tr("device.keyboardMissing")])
                 }
@@ -250,9 +256,10 @@ extension EverestModel {
         let neutralise = !config.keepFlashActions
         runDevice(tr("reset.title"), { kb in
             // ResetNumpadPic: up to 5 s for the echo, as SDKDLL.
+            NeutralisedProfiles.forget(slot)
             kb.send(Proto.resetNumpadPics(1 << UInt8(button), slot: slot))
             // The reset also brings back the factory action of the key.
-            if neutralise { kb.neutraliseKeyActions() }
+            if neutralise, kb.neutraliseKeyActions() { NeutralisedProfiles.mark(slot) }
             return tr("status.factoryIconRestored", "D\(button + 1)")
         }, onSuccess: { [weak self] in
             guard let self, let i = self.config.profileIndex(slot),
@@ -294,6 +301,12 @@ extension EverestModel {
         device.async { [weak self] in
             do {
                 let bytes = try ImageTools.rgb565(path: url.path, width: Keyboard.mainW, height: Keyboard.mainH)
+                guard let token = KeyboardLock.acquire(timeout: 30) else {
+                    throw NSError(domain: "everest", code: 1, userInfo: [NSLocalizedDescriptionKey: tr("device.keyboardMissing")])
+                }
+                defer { token.release() }
+                FlashBusy.set()
+                defer { FlashBusy.clear() }
                 guard let kb = try? Keyboard() else {
                     throw NSError(domain: "everest", code: 1, userInfo: [NSLocalizedDescriptionKey: tr("device.keyboardMissing")])
                 }
@@ -307,7 +320,7 @@ extension EverestModel {
                     self?.persist()
                     self?.progress = nil
                     self?.report(tr("status.dialImageSent"))
-                    self?.refreshDevice()
+                    if self?.daemonRunning != true { self?.refreshDevice() }
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -390,25 +403,34 @@ extension EverestModel {
         var work: DispatchWorkItem!
         work = DispatchWorkItem { [weak self] in
             LedPlayer.waitForStopped()
-            guard let kb = try? Keyboard() else {
+            let acquired = KeyboardLock.withLock(timeout: 10) { () -> Bool in
+                guard let kb = try? Keyboard() else {
+                    DispatchQueue.main.async {
+                        guard let self, self.pendingDialSettingsWrite === work else { return }
+                        self.pendingDialSettingsWrite = nil
+                        self.connected = false
+                        self.report(tr("device.keyboardUnavailable"), error: true)
+                    }
+                    return true
+                }
+                defer { kb.close() }
+                let applied = kb.setDialSettings(wanted)
                 DispatchQueue.main.async {
                     guard let self, self.pendingDialSettingsWrite === work else { return }
                     self.pendingDialSettingsWrite = nil
-                    self.connected = false
-                    self.report(tr("device.keyboardUnavailable"), error: true)
+                    if let applied {
+                        self.dialSettings = applied
+                        self.report(tr("displays.dial.settingsSaved"))
+                    } else {
+                        self.report(tr("displays.dial.settingsFailed"), error: true)
+                    }
                 }
-                return
+                return true
             }
-            defer { kb.close() }
-            kb.wake()
-            let applied = kb.setDialSettings(wanted)
-            DispatchQueue.main.async {
-                guard let self, self.pendingDialSettingsWrite === work else { return }
-                self.pendingDialSettingsWrite = nil
-                if let applied {
-                    self.dialSettings = applied
-                    self.report(tr("displays.dial.settingsSaved"))
-                } else {
+            if acquired == nil {
+                DispatchQueue.main.async {
+                    guard let self, self.pendingDialSettingsWrite === work else { return }
+                    self.pendingDialSettingsWrite = nil
                     self.report(tr("displays.dial.settingsFailed"), error: true)
                 }
             }

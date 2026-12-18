@@ -15,9 +15,7 @@ func fail(_ msg: String) -> Never {
 
 func openKeyboard() -> Keyboard {
     do {
-        let kb = try Keyboard()
-        kb.wake()
-        return kb
+        return try Keyboard()
     } catch {
         fail("Error: \(error)")
     }

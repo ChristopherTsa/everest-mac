@@ -48,9 +48,14 @@ enum SelfTest {
         }
 
         print("Reading the keyboard (read-only)")
+        let channelToken = KeyboardLock.acquire(timeout: 15)
+        func done() -> Never {
+            channelToken?.release()
+            finish()
+        }
         guard let kb = try? Keyboard() else {
             check("keyboard found (3282:0001)", false, "is it plugged in, and not held by another program?")
-            finish()
+            done()
         }
         check("keyboard found and opened", true)
         kb.wake()
@@ -66,7 +71,7 @@ enum SelfTest {
         // Firmware info, active profile.
         guard let first = info(kb) else {
             check("firmware info answered (11 00)", false)
-            kb.close(); finish()
+            kb.close(); done()
         }
         check("firmware info answered (11 00)", true, String(format: "firmware %x, profile %d, lighting slot %d", first.fw, first.profile, first.slot))
         check("firmware version looks real", first.fw >= 0x10 && first.fw != 0xFF)
@@ -125,7 +130,7 @@ enum SelfTest {
         // Optional: picture upload.
         if let key = uploadKey { uploadTest(key: key, fwByte: first.fw) }
 
-        finish()
+        done()
     }
 
     private static func lightingTest(original: (fw: UInt8, profile: UInt8, slot: UInt8)) {

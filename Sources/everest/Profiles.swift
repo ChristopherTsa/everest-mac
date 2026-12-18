@@ -91,9 +91,9 @@ enum ProfileSwitch {
     /// keyboard's list differs. Returns true when it wrote. New profiles are
     /// initialised by `setUp` before this is called.
     @discardableResult
-    static func syncDockProfiles(_ cfg: Config, keyboard kb: Keyboard) -> Bool {
+    static func syncDockProfiles(_ cfg: Config, keyboard kb: Keyboard, currentList: [UInt8]? = nil) -> Bool {
         let wanted = dockProfiles(for: cfg)
-        guard let current = kb.state()?.dockProfiles, current.count == maxProfiles, current != wanted else { return false }
+        guard let current = currentList ?? kb.state()?.dockProfiles, current.count == maxProfiles, current != wanted else { return false }
         return kb.setDockProfiles(wanted) == wanted
     }
 
@@ -103,14 +103,20 @@ enum ProfileSwitch {
     /// Returns false when the keyboard did not report its settings (just
     /// after it connects, it sometimes does not): the caller tries again.
     @discardableResult
-    static func prepareProfiles(_ cfg: Config, keyboard kb: Keyboard, report: (String) -> Void) -> Bool {
+    static func prepareProfiles(_ cfg: Config, keyboard kb: Keyboard,
+                                initialState: DeviceState? = nil,
+                                report: (String) -> Void) -> Bool {
         forgetRemoved(cfg)
-        guard kb.state()?.dockProfiles.count == maxProfiles else { return false }
-        for p in profilesNeedingSetUp(cfg, keyboard: kb) {
+        NeutralisedProfiles.forgetRemoved(cfg)
+        guard let list = (initialState ?? kb.state())?.dockProfiles, list.count == maxProfiles else { return false }
+        let needed = profilesNeedingSetUp(cfg, dockList: list, ready: readyProfiles())
+        for p in needed {
             let stayed = setUp(p, keyboard: kb)
             report("profile \(p.id) set up on the keyboard\(stayed ? "" : " — but the keyboard did not stay on it")")
         }
-        if syncDockProfiles(cfg, keyboard: kb) { report("dial: profile menu set to the app's profiles") }
+        if syncDockProfiles(cfg, keyboard: kb, currentList: needed.isEmpty ? list : nil) {
+            report("dial: profile menu set to the app's profiles")
+        }
         return true
     }
 
@@ -139,62 +145,65 @@ enum ProfileSwitch {
     /// one process only: two at once wiped every profile.
     @discardableResult
     static func setUp(_ profile: ProfileConfig, keyboard kb: Keyboard) -> Bool {
-        let id = profile.id
-        guard (2...maxProfiles).contains(id), let current = kb.state()?.dockProfiles, current.count == maxProfiles else { return false }
-        // Other processes (the app's LED player, uploads) stay off the
-        // keyboard for the ~20 s this takes.
-        FlashBusy.set()
-        defer { FlashBusy.clear() }
-        // Compacted list (`0n` visible first, then `1n` hidden): avoids
-        // duplicating a low nibble if the keyboard holds Base Camp's compacted
-        // order (e.g. `01 03 14 15 12`), which `SetExtendInfo` rejects.
-        let activeIDs = Set((1...maxProfiles).filter { current.contains(UInt8($0)) }).union([id])
-        let list = dockProfiles(activeIDs: activeIDs)
-        _ = kb.setDockProfiles(list)
-        // A Mac-rendered profile still needs a built-in effect in its flash.
-        var fw = profile.lighting?.firmware ?? FirmwareLighting()
-        if profile.lighting?.source == .mac { fw = FirmwareLighting() }
-        let effectSlot = fw.effect.slot
-        kb.send(FirmwareLighting.switchProfile(UInt8(id), slot: effectSlot), wait: 0.5)
-        try? kb.transport.write(Proto.resetFlash(0x00))
-        // SDKDLL gives the reset 12 s; the keyboard echoes it when done.
-        let deadline = Date().addingTimeInterval(13)
-        while Date() < deadline {
-            if let p = kb.transport.read(timeout: 0.5), p.count >= 5, p[0] == 0x13, p[1] == 0x40 { break }
-        }
-        Thread.sleep(forTimeInterval: 1)
-        kb.wake()
-        // Base Camp then writes every effect of the profile (SetEverestLighting
-        // per menu slot: SwitchProfile(id, slot), the effect, SaveFlash(slot)).
-        // A slot left unwritten is refused later: switching to it drops the
-        // keyboard back to profile 1 (seen with Off, slot 8, on 2026-11-29).
-        // Waits as SDKDLL gives them: SwitchProfile 950 ms, an effect 600 ms,
-        // SaveFlash 1.3 s.
-        for e in FirmwareLighting.Effect.allCases where e != fw.effect {
-            var other = FirmwareLighting()
-            other.effect = e
-            kb.send(FirmwareLighting.switchProfile(UInt8(id), slot: e.slot), wait: 0.95)
-            kb.send(other.packet(), wait: 0.6)
-            kb.send(FirmwareLighting.saveFlash(slot: e.slot), wait: 1.3)
-        }
-        // Slot 6 (Custom, Mac-rendered effects) too, as Base Camp does for its
-        // Custom lighting: a profile switched to an unwritten slot 6 drops back.
-        kb.send(FirmwareLighting.switchProfile(UInt8(id), slot: 6), wait: 0.95)
-        kb.send(Proto.switchToCustomize(brightness: 100), wait: 0.6)
-        kb.send(FirmwareLighting.saveFlash(slot: 6), wait: 1.3)
-        // The profile's own built-in effect last, so every slot is written;
-        // a Mac-rendered profile then goes back to slot 6.
-        kb.send(FirmwareLighting.switchProfile(UInt8(id), slot: effectSlot), wait: 0.95)
-        kb.send(fw.packet(), wait: 0.6)
-        kb.send(FirmwareLighting.saveFlash(slot: effectSlot), wait: 1.3)
-        if profile.lighting?.source == .mac {
+        KeyboardLock.withLock(timeout: 30) { () -> Bool in
+            let id = profile.id
+            guard (2...maxProfiles).contains(id), let current = kb.state()?.dockProfiles, current.count == maxProfiles else { return false }
+            // Other processes (the app's LED player, uploads) stay off the
+            // keyboard for the ~20 s this takes.
+            FlashBusy.set()
+            defer { FlashBusy.clear() }
+            NeutralisedProfiles.forget(id)
+            // Compacted list (`0n` visible first, then `1n` hidden): avoids
+            // duplicating a low nibble if the keyboard holds Base Camp's compacted
+            // order (e.g. `01 03 14 15 12`), which `SetExtendInfo` rejects.
+            let activeIDs = Set((1...maxProfiles).filter { current.contains(UInt8($0)) }).union([id])
+            let list = dockProfiles(activeIDs: activeIDs)
+            _ = kb.setDockProfiles(list)
+            // A Mac-rendered profile still needs a built-in effect in its flash.
+            var fw = profile.lighting?.firmware ?? FirmwareLighting()
+            if profile.lighting?.source == .mac { fw = FirmwareLighting() }
+            let effectSlot = fw.effect.slot
+            kb.send(FirmwareLighting.switchProfile(UInt8(id), slot: effectSlot), wait: 0.5)
+            try? kb.transport.write(Proto.resetFlash(0x00))
+            // SDKDLL gives the reset 12 s; the keyboard echoes it when done.
+            let deadline = Date().addingTimeInterval(13)
+            while Date() < deadline {
+                if let p = kb.transport.read(timeout: 0.5), p.count >= 5, p[0] == 0x13, p[1] == 0x40 { break }
+            }
+            Thread.sleep(forTimeInterval: 1)
+            kb.wake()
+            // Base Camp then writes every effect of the profile (SetEverestLighting
+            // per menu slot: SwitchProfile(id, slot), the effect, SaveFlash(slot)).
+            // A slot left unwritten is refused later: switching to it drops the
+            // keyboard back to profile 1 (seen with Off, slot 8, on 2026-11-29).
+            // Waits as SDKDLL gives them: SwitchProfile 950 ms, an effect 600 ms,
+            // SaveFlash 1.3 s.
+            for e in FirmwareLighting.Effect.allCases where e != fw.effect {
+                var other = FirmwareLighting()
+                other.effect = e
+                kb.send(FirmwareLighting.switchProfile(UInt8(id), slot: e.slot), wait: 0.95)
+                kb.send(other.packet(), wait: 0.6)
+                kb.send(FirmwareLighting.saveFlash(slot: e.slot), wait: 1.3)
+            }
+            // Slot 6 (Custom, Mac-rendered effects) too, as Base Camp does for its
+            // Custom lighting: a profile switched to an unwritten slot 6 drops back.
             kb.send(FirmwareLighting.switchProfile(UInt8(id), slot: 6), wait: 0.95)
-        }
-        savedLock.lock(); saved.insert(id); savedLock.unlock()
-        Thread.sleep(forTimeInterval: 1)
-        let stayed = kb.knownProfile() == UInt8(id)
-        if stayed { markReady(id) }
-        return stayed
+            kb.send(Proto.switchToCustomize(brightness: 100), wait: 0.6)
+            kb.send(FirmwareLighting.saveFlash(slot: 6), wait: 1.3)
+            // The profile's own built-in effect last, so every slot is written;
+            // a Mac-rendered profile then goes back to slot 6.
+            kb.send(FirmwareLighting.switchProfile(UInt8(id), slot: effectSlot), wait: 0.95)
+            kb.send(fw.packet(), wait: 0.6)
+            kb.send(FirmwareLighting.saveFlash(slot: effectSlot), wait: 1.3)
+            if profile.lighting?.source == .mac {
+                kb.send(FirmwareLighting.switchProfile(UInt8(id), slot: 6), wait: 0.95)
+            }
+            savedLock.lock(); saved.insert(id); savedLock.unlock()
+            Thread.sleep(forTimeInterval: 1)
+            let stayed = kb.knownProfile() == UInt8(id)
+            if stayed { markReady(id) }
+            return stayed
+        } ?? false
     }
 
     // MARK: Profiles set up by this app

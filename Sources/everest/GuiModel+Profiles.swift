@@ -60,24 +60,27 @@ extension EverestModel {
         let cfg = config
         device.async { [weak self] in
             LedPlayer.waitForStopped()
-            guard let kb = try? Keyboard() else { return }
-            defer { kb.close() }
-            kb.wake()
-            if prepare { ProfileSwitch.prepareProfiles(cfg, keyboard: kb) { _ in } }
-            ProfileSwitch.activate(p, keyboard: kb, night: night, digitalClock: digital)
-            if !night, leavingMac, p.lighting?.source != .mac { ProfileSwitch.relight(p, keyboard: kb) }
-            if neutralise { kb.neutraliseKeyActions() }
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if self.config.selectedProfile == id, p.lighting?.source == .mac {
-                    if NightMode.active {
-                        self.playerPausedForNight = true
-                    } else {
-                        self.startPlayer()
-                    }
+            KeyboardLock.withLock(timeout: 15) {
+                guard let kb = try? Keyboard() else { return }
+                defer { kb.close() }
+                if prepare { ProfileSwitch.prepareProfiles(cfg, keyboard: kb) { _ in } }
+                ProfileSwitch.activate(p, keyboard: kb, night: night, digitalClock: digital)
+                if !night, leavingMac, p.lighting?.source != .mac { ProfileSwitch.relight(p, keyboard: kb) }
+                if neutralise, !NeutralisedProfiles.contains(id), kb.neutraliseKeyActions() {
+                    NeutralisedProfiles.mark(id)
                 }
-                self.report(tr(byFrontApp ? "status.profileActivatedFrontApp" : "status.profileActivated", p.title))
-                self.refreshDevice()
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if self.config.selectedProfile == id, p.lighting?.source == .mac {
+                        if NightMode.active {
+                            self.playerPausedForNight = true
+                        } else {
+                            self.startPlayer()
+                        }
+                    }
+                    self.report(tr(byFrontApp ? "status.profileActivatedFrontApp" : "status.profileActivated", p.title))
+                    if !self.daemonRunning { self.refreshDevice() }
+                }
             }
         }
     }
@@ -172,9 +175,12 @@ extension EverestModel {
         // daemon hides it on the dial when it reloads the config.
         device.async {
             LedPlayer.waitForStopped()
-            guard let kb = try? Keyboard() else { return }
-            defer { kb.close() }
-            kb.send(Proto.resetNumpadPics(0x0F, slot: id))
+            KeyboardLock.withLock(timeout: 15) {
+                NeutralisedProfiles.forget(id)
+                guard let kb = try? Keyboard() else { return }
+                defer { kb.close() }
+                kb.send(Proto.resetNumpadPics(0x0F, slot: id))
+            }
         }
         report(tr("status.profileRemoved", id))
     }

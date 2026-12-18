@@ -449,7 +449,7 @@ enum DialMenu: UInt8, CaseIterable, Identifiable {
 }
 
 /// Dial hardware configuration decoded from / written to `11 14` (`FW_EXTEND_INFO`).
-struct DialSettings: Equatable {
+struct DialSettings: Equatable, Codable {
     var menuMask: UInt8
     var menuColor: RGB
     var screensaverEnabled: Bool

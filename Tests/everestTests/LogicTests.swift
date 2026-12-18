@@ -588,4 +588,159 @@ final class LogicTests: XCTestCase {
         let cpu = try JSONDecoder().decode(ButtonConfig.self, from: Data(#"{"action":{"type":"none","value":""},"live":"cpu"}"#.utf8))
         XCTAssertEqual(cpu.live, .cpu)
     }
+
+    // MARK: Connection stability (power, debounce, channel lock, state)
+
+    func testPowerStateMachineSleepDarkWakeFullWake() {
+        var pm = PowerStateMachine(settleDuration: 3.0)
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        XCTAssertEqual(pm.state, .awake)
+        XCTAssertFalse(pm.isPaused)
+
+        // Sleep begins while display is off.
+        pm.handleWillSleep(now: t0, displayAwake: false, hasDisplays: true)
+        XCTAssertEqual(pm.state, .sleeping)
+        XCTAssertTrue(pm.isPaused)
+
+        // DarkWake: HasPoweredOn with all displays still asleep must stay paused.
+        let t1 = t0.addingTimeInterval(60)
+        pm.handleHasPoweredOn(now: t1, displayAwake: false, hasDisplays: true)
+        XCTAssertEqual(pm.state, .waitingForDisplayWake)
+        XCTAssertTrue(pm.isPaused)
+        XCTAssertEqual(pm.poll(now: t1.addingTimeInterval(20), displayAwake: false, hasDisplays: true), .waitingForDisplayWake)
+
+        // DarkWake returns to sleep.
+        pm.handleWillSleep(now: t1.addingTimeInterval(45), displayAwake: false, hasDisplays: true)
+        XCTAssertEqual(pm.state, .sleeping)
+
+        // FullWake: display wakes -> 3 s settle -> awake.
+        let t2 = t1.addingTimeInterval(300)
+        pm.handleHasPoweredOn(now: t2, displayAwake: true, hasDisplays: true)
+        XCTAssertEqual(pm.state, .settling(until: t2.addingTimeInterval(3.0)))
+        XCTAssertTrue(pm.isPaused)
+        XCTAssertEqual(pm.poll(now: t2.addingTimeInterval(2.9), displayAwake: true, hasDisplays: true), .settling(until: t2.addingTimeInterval(3.0)))
+        XCTAssertEqual(pm.poll(now: t2.addingTimeInterval(3.0), displayAwake: true, hasDisplays: true), .awake)
+        XCTAssertFalse(pm.isPaused)
+    }
+
+    func testPowerStateMachineFallbacksAndHeadless() {
+        var pm = PowerStateMachine(settleDuration: 3.0)
+        let t0 = Date(timeIntervalSince1970: 2_000)
+
+        // Vetoed sleep returns to awake immediately.
+        pm.handleWillSleep(now: t0, displayAwake: true, hasDisplays: true)
+        pm.handleWillNotSleep()
+        XCTAssertEqual(pm.state, .awake)
+
+        // Missed HasPoweredOn: display turns off then turns back on -> settles and wakes.
+        pm.handleWillSleep(now: t0, displayAwake: true, hasDisplays: true)
+        _ = pm.poll(now: t0.addingTimeInterval(2), displayAwake: false, hasDisplays: true)
+        XCTAssertEqual(pm.state, .sleeping)
+        let wakeAt = t0.addingTimeInterval(30)
+        XCTAssertEqual(pm.poll(now: wakeAt, displayAwake: true, hasDisplays: true), .settling(until: wakeAt.addingTimeInterval(3.0)))
+        XCTAssertEqual(pm.poll(now: wakeAt.addingTimeInterval(3.0), displayAwake: true, hasDisplays: true), .awake)
+
+        // Headless Mac (no displays): HasPoweredOn settles directly instead of waiting on displays.
+        pm.handleWillSleep(now: t0, displayAwake: true, hasDisplays: false)
+        pm.handleHasPoweredOn(now: t0.addingTimeInterval(10), displayAwake: true, hasDisplays: false)
+        XCTAssertEqual(pm.state, .settling(until: t0.addingTimeInterval(13.0)))
+    }
+
+    func testArrangementDebouncerFiltersTransientUnplugGlitches() {
+        let full = LedLayout.Arrangement(numpadLeft: true, dockLeft: false, numpadAttached: true, dockAttached: true)
+        let unplugged = LedLayout.Arrangement(numpadLeft: false, dockLeft: false, numpadAttached: false, dockAttached: false)
+        let dockOnly = LedLayout.Arrangement(numpadLeft: false, dockLeft: false, numpadAttached: false, dockAttached: true)
+
+        var d = ArrangementDebouncer(requiredCount: 3)
+        // Full board on initial connect is published immediately.
+        XCTAssertEqual(d.observe(full), full)
+        XCTAssertNil(d.observe(full))
+
+        // Transient 1–2 tick unplugged glitch (e.g. during wake) is ignored and resets on recovery.
+        XCTAssertNil(d.observe(unplugged))
+        XCTAssertNil(d.observe(unplugged))
+        XCTAssertNil(d.observe(full))
+        XCTAssertEqual(d.published, full)
+
+        // Three consecutive readings of a genuine detach confirm the change.
+        XCTAssertNil(d.observe(dockOnly))
+        XCTAssertNil(d.observe(dockOnly))
+        XCTAssertEqual(d.observe(dockOnly), dockOnly)
+        XCTAssertEqual(d.published, dockOnly)
+
+        // An initial partial/unplugged reading at boot waits for confirmation too.
+        var boot = ArrangementDebouncer(requiredCount: 3)
+        XCTAssertNil(boot.observe(unplugged))
+        XCTAssertNil(boot.observe(unplugged))
+        XCTAssertEqual(boot.observe(full), full)
+    }
+
+    func testKeyboardLockReentrancyAndThreadExclusion() {
+        // Same-thread re-entrancy must not deadlock.
+        let inner = KeyboardLock.withLock(timeout: 1) {
+            XCTAssertTrue(KeyboardLock.isHeldByCurrentThread)
+            return KeyboardLock.withLock(timeout: 1) { 42 }
+        }
+        XCTAssertEqual(inner, 42)
+        XCTAssertFalse(KeyboardLock.isHeldByCurrentThread)
+
+        // Distinct threads mutually exclude via distinct flock file descriptions.
+        let held = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let done = DispatchSemaphore(value: 0)
+        var tryLockWhileHeldSucceeded = true
+
+        DispatchQueue.global().async {
+            let token = KeyboardLock.acquire(timeout: 2)
+            XCTAssertNotNil(token)
+            held.signal()
+            _ = release.wait(timeout: .now() + 2)
+            token?.release()
+            done.signal()
+        }
+
+        XCTAssertEqual(held.wait(timeout: .now() + 2), .success)
+        tryLockWhileHeldSucceeded = KeyboardLock.tryLock() != nil
+        XCTAssertFalse(tryLockWhileHeldSucceeded, "second thread must not acquire while first holds the lock")
+        release.signal()
+        XCTAssertEqual(done.wait(timeout: .now() + 2), .success)
+
+        // Lock is free again after release.
+        let after = KeyboardLock.tryLock()
+        XCTAssertNotNil(after)
+        after?.release()
+    }
+
+    func testKeyboardStateRoundTripAndLiveness() {
+        let ds = DialSettings(menuMask: 0xFF, menuColor: RGB(r: 0xF0, g: 0xCC, b: 0x20),
+                              screensaverEnabled: true, turnOffEnabled: true,
+                              screensaverSeconds: 30, turnOffSeconds: 300, doubleClickSpeed: 50)
+        let arr = LedLayout.Arrangement(numpadLeft: true, dockLeft: false, numpadAttached: true, dockAttached: true)
+        let state = KeyboardState(status: .connected, firmware: "57", layoutCode: 11, dialMode: "clock",
+                                  arrangement: arr, dialSettings: ds, indicatorLedsOn: true,
+                                  gameModeOptions: 0x05, gameModeActive: false, boardSettingsReadAt: 1234)
+        state.publish()
+        let read = KeyboardState.read()
+        XCTAssertEqual(read, state)
+        XCTAssertTrue(read?.isLive == true)
+
+        let dead = KeyboardState(status: .connected, pid: 999_999)
+        XCTAssertFalse(dead.isLive)
+    }
+
+    func testNeutralisedProfilesPersistence() {
+        XCTAssertFalse(NeutralisedProfiles.contains(1))
+        NeutralisedProfiles.mark(1)
+        NeutralisedProfiles.mark(2)
+        XCTAssertTrue(NeutralisedProfiles.contains(1))
+        XCTAssertTrue(NeutralisedProfiles.contains(2))
+        NeutralisedProfiles.forget(2)
+        XCTAssertFalse(NeutralisedProfiles.contains(2))
+        NeutralisedProfiles.mark(3)
+        var cfg = Config()
+        cfg.profiles = [ProfileConfig(id: 1, name: "Main")]
+        NeutralisedProfiles.forgetRemoved(cfg)
+        XCTAssertTrue(NeutralisedProfiles.contains(1))
+        XCTAssertFalse(NeutralisedProfiles.contains(3))
+    }
 }

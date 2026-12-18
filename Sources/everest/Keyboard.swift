@@ -1,4 +1,5 @@
 import Foundation
+import IOKit
 
 /// High-level operations on the keyboard. Every method is synchronous and
 /// leaves the HID session usable for the next call.
@@ -8,6 +9,22 @@ final class Keyboard {
     private(set) var layoutCode: Int?
     /// Firmware version byte (BCD-like: 0x57 is firmware 57), read at open.
     private(set) var firmwareVersion: UInt8?
+    /// Active profile (1…5) and lighting slot (0…8) from the initial `11 00` reply.
+    private(set) var activeProfile: UInt8?
+    private(set) var activeLightingSlot: UInt8?
+
+    /// Cheap USB presence check that opens no HID handle.
+    static var isPresent: Bool {
+        var it: io_iterator_t = 0
+        let match = IOServiceMatching("IOUSBHostDevice") as NSMutableDictionary
+        match["idVendor"] = Transport.vendorID
+        match["idProduct"] = Transport.productID
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, match, &it) == KERN_SUCCESS else { return false }
+        defer { IOObjectRelease(it) }
+        let s = IOIteratorNext(it)
+        if s != 0 { IOObjectRelease(s); return true }
+        return false
+    }
 
     /// The only firmware this code has been tested on. Anything else — older
     /// *or* newer — is refused: the picture and flash protocol is the same
@@ -50,14 +67,24 @@ final class Keyboard {
     }
 
     private func verifyFirmware(allowUnsupported: Bool) throws {
-        wake()
         var version: UInt8?
-        for _ in 0..<3 where version == nil {
-            transport.flush()
-            try? transport.write(Proto.packet([0x11, 0x00]))
-            if let r = waitReply(0x00, timeout: 0.8), r.count > 4 { version = r[4] }
+        var profile: UInt8?
+        var slot: UInt8?
+        KeyboardLock.withLock(timeout: 10) {
+            wake()
+            for _ in 0..<3 where version == nil {
+                transport.flush()
+                try? transport.write(Proto.packet([0x11, 0x00]))
+                if let r = waitReply(0x00, timeout: 0.8), r.count > 4 {
+                    version = r[4]
+                    if r.count > 10, (1...5).contains(r[10]) { profile = r[10] }
+                    if r.count > 11 { slot = r[11] }
+                }
+            }
         }
         firmwareVersion = version
+        activeProfile = profile
+        activeLightingSlot = slot
         if allowUnsupported { return }
         guard let version else { throw OpenError.firmwareUnreadable }
         guard Keyboard.isSupported(firmware: version) else { throw OpenError.unsupportedFirmware(version) }
@@ -101,92 +128,105 @@ final class Keyboard {
 
     /// Wake the vendor channel: the firmware answers 11 12/11 14 once ready.
     func wake() {
-        try? transport.write(Proto.reinit)
-        // The `11 12` answer carries the layout code at byte 4 (GetFWLayout).
-        if let p = waitReply(0x12, timeout: 0.6), p.count > 4 { layoutCode = Int(p[4]) }
-        try? transport.write(Proto.keepalive)
-        _ = readPacket(timeout: 0.3)
-        transport.flush()
+        KeyboardLock.withLock(timeout: 10) {
+            transport.flush()
+            try? transport.write(Proto.reinit)
+            // The `11 12` answer carries the layout code at byte 4 (GetFWLayout).
+            if let p = waitReply(0x12, timeout: 0.6), p.count > 4 { layoutCode = Int(p[4]) }
+            try? transport.write(Proto.keepalive)
+            _ = waitReply(0x14, timeout: 0.4)
+            transport.flush()
+        }
     }
 
     /// Ask for the current state packet (reply to the keepalive). Button
     /// events (0x01) and display-refresh notifications (ff aa) share the
     /// channel, so skip them until the real answer turns up.
     func state() -> DeviceState? {
-        try? transport.write(Proto.keepalive)
-        let deadline = Date().addingTimeInterval(1.0)
-        while Date() < deadline {
-            guard let p = readPacket(timeout: 0.4) else { return nil }
-            if p[0] == 0x11 && p.count > 3 && p[1] == 0x14 && p[3] == 0x00 { return DeviceState(raw: p) }
-            // 0x01 = button/key event, 0xff 0xaa = display refreshed
-        }
-        return nil
+        KeyboardLock.withLock(timeout: 10) { () -> DeviceState? in
+            transport.flush()
+            try? transport.write(Proto.keepalive)
+            let deadline = Date().addingTimeInterval(1.0)
+            while Date() < deadline {
+                guard let p = readPacket(timeout: min(0.4, max(0.02, deadline.timeIntervalSinceNow))) else { return nil }
+                if p[0] == 0x11 && p.count > 3 && p[1] == 0x14 && p[3] == 0x00 { return DeviceState(raw: p) }
+                // 0x01 = button/key event, 0xff 0xaa = display refreshed
+            }
+            return nil
+        } ?? nil
     }
 
     // MARK: - Clock
 
     func setTime(style: UInt8, twelveHour: Bool, date: Date = Date()) {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone.current
-        let c = cal.dateComponents([.month, .day, .hour, .minute, .second], from: date)
-        let hour = c.hour ?? 0
-        try? transport.write(Proto.timeAnnounce)
-        _ = readPacket(timeout: 0.3)
-        try? transport.write(Proto.timeOpen)
-        _ = readPacket(timeout: 0.3)
-        try? transport.write(Proto.timeSet(month: UInt8(c.month ?? 1), day: UInt8(c.day ?? 1),
-                                           hour: UInt8(hour), minute: UInt8(c.minute ?? 0),
-                                           second: UInt8(c.second ?? 0), style: style,
-                                           twelveHour: twelveHour))
-        _ = readPacket(timeout: 0.3)
+        KeyboardLock.withLock(timeout: 10) {
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = TimeZone.current
+            let c = cal.dateComponents([.month, .day, .hour, .minute, .second], from: date)
+            let hour = c.hour ?? 0
+            transport.flush()
+            _ = send(Proto.timeAnnounce, wait: 0.4)
+            _ = send(Proto.timeOpen, wait: 0.4)
+            _ = send(Proto.timeSet(month: UInt8(c.month ?? 1), day: UInt8(c.day ?? 1),
+                                   hour: UInt8(hour), minute: UInt8(c.minute ?? 0),
+                                   second: UInt8(c.second ?? 0), style: style,
+                                   twelveHour: twelveHour), wait: 0.4)
+        }
     }
 
     // MARK: - Main display
 
     /// Switch the dial on top of the settings the keyboard reports (profile
-    /// list, timers, brightness kept); the fixed template only when the
-    /// keyboard does not answer `11 14`.
+    /// list, timers, brightness kept). Skips the write when the dial is
+    /// already in the requested mode or when the keyboard does not answer `11 14`.
     func setMainMode(_ mode: Proto.MainMode, digitalClock: Bool = false) {
-        let current = state()
-        let packet = current.flatMap { Proto.modeWrite(from: $0.raw, mode: mode, digitalClock: digitalClock) }
-            ?? Proto.modeSwitch(deviceBytes: current?.deviceBytes ?? [0xF3, 0xCC, 0x23], mode: mode, digitalClock: digitalClock)
-        send(packet)   // SetExtendInfo: up to 2.8 s, as SDKDLL
+        KeyboardLock.withLock(timeout: 10) {
+            guard let current = state(), current.raw.count >= 33 else { return }
+            let wantedNibble = mode.menuByte(digitalClock: digitalClock) & 0xF0
+            if (current.raw[10] & 0xF0) == wantedNibble { return }
+            guard let packet = Proto.modeWrite(from: current.raw, mode: mode, digitalClock: digitalClock) else { return }
+            send(packet)   // SetExtendInfo: up to 2.8 s, as SDKDLL
+        }
     }
 
     /// Write the dial's Profile-menu bytes (15–19), everything else as read.
     /// Returns the bytes the keyboard reports afterwards.
     func setDockProfiles(_ bytes: [UInt8]) -> [UInt8]? {
-        guard bytes.count == 5, let raw = state()?.raw,
-              let p = Proto.settingsWrite(from: raw, { p in
-                  for (i, b) in zip(Proto.dockProfilesRange, bytes) { p[i] = b }
-              }) else { return nil }
-        try? transport.write(p)
-        // The keyboard takes up to a few seconds to apply a settings write.
-        let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.3)
-            if let s = state(), s.dockProfiles == bytes { return s.dockProfiles }
-        }
-        return state()?.dockProfiles
+        KeyboardLock.withLock(timeout: 10) { () -> [UInt8]? in
+            guard bytes.count == 5, let raw = state()?.raw,
+                  let p = Proto.settingsWrite(from: raw, { p in
+                      for (i, b) in zip(Proto.dockProfilesRange, bytes) { p[i] = b }
+                  }) else { return nil }
+            try? transport.write(p)
+            // The keyboard takes up to a few seconds to apply a settings write.
+            let deadline = Date().addingTimeInterval(3)
+            while Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.3)
+                if let s = state(), s.dockProfiles == bytes { return s.dockProfiles }
+            }
+            return state()?.dockProfiles
+        } ?? nil
     }
 
     /// Write all ten `exBrightness` bytes (`11 14` bytes 23–32) and read back
     /// until the keyboard reports them. Returns whether they matched.
     @discardableResult
     func setDisplayBytes(_ bytes: [UInt8]) -> Bool {
-        guard bytes.count == 10, let raw = state()?.raw,
-              let p = Proto.displayBrightness(from: raw, bytes: bytes) else { return false }
-        if raw.count >= 33, Array(raw[23...32]) == bytes { return true }
-        try? transport.write(p)
-        // Base Camp gives SetExtendInfo up to 2.8 s; a command sent while
-        // the keyboard is still applying it is dropped (a lost read here is
-        // simply asked again).
-        let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.3)
-            if let s = state(), s.raw.count >= 33, Array(s.raw[23...32]) == bytes { return true }
-        }
-        return false
+        KeyboardLock.withLock(timeout: 10) { () -> Bool in
+            guard bytes.count == 10, let raw = state()?.raw,
+                  let p = Proto.displayBrightness(from: raw, bytes: bytes) else { return false }
+            if raw.count >= 33, Array(raw[23...32]) == bytes { return true }
+            try? transport.write(p)
+            // Base Camp gives SetExtendInfo up to 2.8 s; a command sent while
+            // the keyboard is still applying it is dropped (a lost read here is
+            // simply asked again).
+            let deadline = Date().addingTimeInterval(3)
+            while Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.3)
+                if let s = state(), s.raw.count >= 33, Array(s.raw[23...32]) == bytes { return true }
+            }
+            return false
+        } ?? false
     }
 
     /// Dial and D1–D4 screens dark (`off`) or back to following the
@@ -202,55 +242,61 @@ final class Keyboard {
     /// and read back bytes 23–32 until applied.
     @discardableResult
     func setProfileDisplays(profile: Int, dial: UInt8, numpad: UInt8) -> [UInt8]? {
-        guard (1...5).contains(profile), let raw = state()?.raw,
-              let p = Proto.profileDisplayBrightness(from: raw, profile: profile, dial: dial, numpad: numpad) else { return nil }
-        let base = 23 + (profile - 1) * 2
-        if raw.count >= 33 && raw[base] == dial && raw[base + 1] == numpad {
-            return Array(raw[23...32])
-        }
-        try? transport.write(p)
-        let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.3)
-            if let s = state(), s.raw.count >= 33, s.raw[base] == dial, s.raw[base + 1] == numpad {
-                return Array(s.raw[23...32])
+        KeyboardLock.withLock(timeout: 10) { () -> [UInt8]? in
+            guard (1...5).contains(profile), let raw = state()?.raw,
+                  let p = Proto.profileDisplayBrightness(from: raw, profile: profile, dial: dial, numpad: numpad) else { return nil }
+            let base = 23 + (profile - 1) * 2
+            if raw.count >= 33 && raw[base] == dial && raw[base + 1] == numpad {
+                return Array(raw[23...32])
             }
-        }
-        return state().flatMap { $0.raw.count >= 33 ? Array($0.raw[23...32]) : nil }
+            try? transport.write(p)
+            let deadline = Date().addingTimeInterval(3)
+            while Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.3)
+                if let s = state(), s.raw.count >= 33, s.raw[base] == dial, s.raw[base + 1] == numpad {
+                    return Array(s.raw[23...32])
+                }
+            }
+            return state().flatMap { $0.raw.count >= 33 ? Array($0.raw[23...32]) : nil }
+        } ?? nil
     }
 
     /// Write dial hardware settings (`11 14`) and read back until confirmed.
     @discardableResult
     func setDialSettings(_ dial: DialSettings) -> DialSettings? {
-        let wanted = dial.clamped()
-        guard let raw = state()?.raw,
-              let p = Proto.dialSettingsWrite(from: raw, wanted) else { return nil }
-        if raw.count >= 33, DeviceState(raw: raw).dialSettings == wanted,
-           raw[5] == p[5], Array(raw[7...14]) == Array(p[7...14]), raw[22] == p[22] {
-            return wanted
-        }
-        try? transport.write(p)
-        let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.3)
-            if let s = state(), let current = s.dialSettings, current == wanted {
-                return current
+        KeyboardLock.withLock(timeout: 10) { () -> DialSettings? in
+            let wanted = dial.clamped()
+            guard let raw = state()?.raw,
+                  let p = Proto.dialSettingsWrite(from: raw, wanted) else { return nil }
+            if raw.count >= 33, DeviceState(raw: raw).dialSettings == wanted,
+               raw[5] == p[5], Array(raw[7...14]) == Array(p[7...14]), raw[22] == p[22] {
+                return wanted
             }
-        }
-        return state()?.dialSettings
+            try? transport.write(p)
+            let deadline = Date().addingTimeInterval(3)
+            while Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.3)
+                if let s = state(), let current = s.dialSettings, current == wanted {
+                    return current
+                }
+            }
+            return state()?.dialSettings
+        } ?? nil
     }
 
     // MARK: - Board settings (`12 06`–`12 09`)
 
     func readSetting(_ sub: UInt8) -> UInt8? {
-        transport.flush()
-        try? transport.write(Proto.settingRead(sub))
-        let deadline = Date().addingTimeInterval(0.8)
-        while Date() < deadline {
-            guard let r = readPacket(timeout: max(0.05, deadline.timeIntervalSinceNow)) else { return nil }
-            if let val = Proto.settingReplyValue(in: r, sub: sub) { return val }
-        }
-        return nil
+        KeyboardLock.withLock(timeout: 10) { () -> UInt8? in
+            transport.flush()
+            try? transport.write(Proto.settingRead(sub))
+            let deadline = Date().addingTimeInterval(0.8)
+            while Date() < deadline {
+                guard let r = readPacket(timeout: max(0.05, deadline.timeIntervalSinceNow)) else { return nil }
+                if let val = Proto.settingReplyValue(in: r, sub: sub) { return val }
+            }
+            return nil
+        } ?? nil
     }
 
     @discardableResult
@@ -304,20 +350,22 @@ final class Keyboard {
     /// keyboard reports.
     @discardableResult
     func switchLighting(profile: UInt8, slot: UInt8) -> UInt8? {
-        var reported: UInt8?
-        for _ in 0..<3 {
-            send(FirmwareLighting.switchProfile(profile, slot: slot), wait: 0.3)
-            transport.flush()
-            try? transport.write(Proto.packet([0x11, 0x00]))
-            let reply = waitReply(0x00, timeout: 1)
-            reported = reply.flatMap { $0.count > 11 ? $0[11] : nil }
-            if reported == slot { break }
-            // The dial moved to another profile meanwhile: do not pull the
-            // keyboard back to this one.
-            if let r = reply, r.count > 10, (1...5).contains(r[10]), r[10] != profile { break }
-            Thread.sleep(forTimeInterval: 0.5)
-        }
-        return reported
+        KeyboardLock.withLock(timeout: 10) { () -> UInt8? in
+            var reported: UInt8?
+            for _ in 0..<3 {
+                send(FirmwareLighting.switchProfile(profile, slot: slot), wait: 0.3)
+                transport.flush()
+                try? transport.write(Proto.packet([0x11, 0x00]))
+                let reply = waitReply(0x00, timeout: 1)
+                reported = reply.flatMap { $0.count > 11 ? $0[11] : nil }
+                if reported == slot { break }
+                // The dial moved to another profile meanwhile: do not pull the
+                // keyboard back to this one.
+                if let r = reply, r.count > 10, (1...5).contains(r[10]), r[10] != profile { break }
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+            return reported
+        } ?? nil
     }
 
     func resetDial() {
@@ -335,8 +383,10 @@ final class Keyboard {
     }
 
     func sendVolume(_ level: UInt8) {
-        try? transport.write(Proto.volume(level: level))
-        _ = readPacket(timeout: 0.15)
+        KeyboardLock.withLock(timeout: 2) {
+            try? transport.write(Proto.volume(level: level))
+            _ = readPacket(timeout: 0.15)
+        }
     }
 
     // MARK: - Built-in icons / flash actions
@@ -346,17 +396,25 @@ final class Keyboard {
     /// Windows software would run when the button is pressed; the flash write
     /// also arms the button's event reporting (byte 42), which the daemon
     /// relies on.
-    func writeAction(button: Int, command: String, type: UInt8 = 0x04) {
-        send(Proto.actionData(button: button, command, type: type))
+    @discardableResult
+    func writeAction(button: Int, command: String, type: UInt8 = 0x04) -> Bool {
+        send(Proto.actionData(button: button, command, type: type)) != nil
     }
 
     /// Replace the keyboard's own D1–D4 actions with a no-op. Without this the
     /// firmware also sends its stored shortcut when a key is pressed (factory
     /// values come back after a picture reset, `13 42`), on top of whatever the
     /// app or the daemon runs. Writing also arms the key-event reports the
-    /// daemon relies on.
-    func neutraliseKeyActions() {
-        for i in 0..<4 { writeAction(button: i, command: ":") }
+    /// daemon relies on. Returns true when all four writes were acknowledged.
+    @discardableResult
+    func neutraliseKeyActions() -> Bool {
+        KeyboardLock.withLock(timeout: 15) {
+            var allOk = true
+            for i in 0..<4 {
+                if !writeAction(button: i, command: ":") { allOk = false }
+            }
+            return allOk
+        } ?? false
     }
 
     // MARK: - Image upload
@@ -585,7 +643,11 @@ final class Keyboard {
         guard (1...5).contains(slot) else {
             throw NSError(domain: "everest", code: 3, userInfo: [NSLocalizedDescriptionKey: "profile must be 1…5"])
         }
-        // Keep the daemon off the vendor channel for the whole transfer.
+        // Keep every other process off the vendor channel for the whole transfer.
+        guard let token = KeyboardLock.acquire(timeout: 30) else {
+            throw NSError(domain: "everest", code: 4, userInfo: [NSLocalizedDescriptionKey: tr("keyboardError.selectTarget")])
+        }
+        defer { token.release() }
         FlashBusy.set()
         defer { FlashBusy.clear() }
 
@@ -612,6 +674,10 @@ final class Keyboard {
             throw NSError(domain: "everest", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "main display payload must be \(expected) bytes"])
         }
+        guard let token = KeyboardLock.acquire(timeout: 30) else {
+            throw NSError(domain: "everest", code: 4, userInfo: [NSLocalizedDescriptionKey: tr("keyboardError.dialRefused")])
+        }
+        defer { token.release() }
         FlashBusy.set()
         defer { FlashBusy.clear() }
         setMainMode(.image)
@@ -638,11 +704,13 @@ final class Keyboard {
     /// and a picture reset of profile 1, each with 0.5 s where SDKDLL allows
     /// 12 s and 5 s.
     func recover() {
-        try? transport.setFeature(Proto.deviceReset())
-        usleep(500_000)
-        transport.flush()
-        try? transport.write(Proto.reinit)
-        _ = readPacket(timeout: 0.5)
+        KeyboardLock.withLock(timeout: 10) {
+            try? transport.setFeature(Proto.deviceReset())
+            usleep(500_000)
+            transport.flush()
+            try? transport.write(Proto.reinit)
+            _ = readPacket(timeout: 0.5)
+        }
     }
 
     // MARK: - Firmware key remap
@@ -650,12 +718,14 @@ final class Keyboard {
     /// Redefine a physical key on the current profile (§4). `key` and `to`
     /// are matrix codes from KeyCodes.
     func remapKey(_ key: UInt8, to newKey: UInt8, modifiers: UInt8? = nil) {
-        if let modifiers {
-            try? transport.write(Proto.remapKeyWithModifiers(key, to: newKey, modifiers: modifiers))
-        } else {
-            try? transport.write(Proto.remapKey(key, to: newKey))
+        KeyboardLock.withLock(timeout: 10) {
+            if let modifiers {
+                try? transport.write(Proto.remapKeyWithModifiers(key, to: newKey, modifiers: modifiers))
+            } else {
+                try? transport.write(Proto.remapKey(key, to: newKey))
+            }
+            _ = readPacket(timeout: 0.5)
         }
-        _ = readPacket(timeout: 0.5)
     }
 
 }

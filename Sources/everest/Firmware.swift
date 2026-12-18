@@ -198,23 +198,27 @@ extension Keyboard {
     /// The active profile, or nil when the keyboard did not answer (the
     /// daemon's own `11 00` polling can take the reply).
     func knownProfile() -> UInt8? {
-        for _ in 0..<2 {
-            transport.flush()
-            try? transport.write(Proto.packet([0x11, 0x00]))
-            let deadline = Date().addingTimeInterval(0.6)
-            while Date() < deadline {
-                guard let r = readPacket(timeout: 0.3) else { break }
-                if r[0] == 0x11, r[1] == 0x00, r.count > 10, (1...5).contains(r[10]) { return r[10] }
+        KeyboardLock.withLock(timeout: 10) { () -> UInt8? in
+            for _ in 0..<2 {
+                transport.flush()
+                try? transport.write(Proto.packet([0x11, 0x00]))
+                let deadline = Date().addingTimeInterval(0.6)
+                while Date() < deadline {
+                    guard let r = readPacket(timeout: 0.3) else { break }
+                    if r[0] == 0x11, r[1] == 0x00, r.count > 10, (1...5).contains(r[10]) { return r[10] }
+                }
             }
-        }
-        return nil
+            return nil
+        } ?? nil
     }
 
     /// The active lighting slot (`11 00` byte 11).
     func lightingSlot() -> UInt8? {
-        transport.flush()
-        try? transport.write(Proto.packet([0x11, 0x00]))
-        return waitReply(0x00, timeout: 1).flatMap { $0.count > 11 ? $0[11] : nil }
+        KeyboardLock.withLock(timeout: 10) { () -> UInt8? in
+            transport.flush()
+            try? transport.write(Proto.packet([0x11, 0x00]))
+            return waitReply(0x00, timeout: 1).flatMap { $0.count > 11 ? $0[11] : nil }
+        } ?? nil
     }
 
     /// Apply a built-in effect the way Base Camp does. `save` commits the
@@ -222,15 +226,17 @@ extension Keyboard {
     /// `profile`: the profile to write to; nil asks the keyboard, which can
     /// lose the reply to the daemon's polling and then falls back to 1.
     func apply(_ lighting: FirmwareLighting, save: Bool = true, switchSlot: Bool = true, profile: UInt8? = nil) {
-        let slot = lighting.effect.slot
-        if switchSlot, let profile = profile ?? knownProfile() {
-            send(FirmwareLighting.switchProfile(profile, slot: slot))
+        KeyboardLock.withLock(timeout: 15) {
+            let slot = lighting.effect.slot
+            if switchSlot, let profile = profile ?? knownProfile() {
+                send(FirmwareLighting.switchProfile(profile, slot: slot))
+            }
+            if send(lighting.packet()) == nil {
+                Thread.sleep(forTimeInterval: 0.12)
+                send(lighting.packet())
+            }
+            if save { send(FirmwareLighting.saveFlash(slot: slot)) }
         }
-        if send(lighting.packet()) == nil {
-            Thread.sleep(forTimeInterval: 0.12)
-            send(lighting.packet())
-        }
-        if save { send(FirmwareLighting.saveFlash(slot: slot)) }
     }
 
     /// SDKDLL's `FUN_1000be60`: write, then wait for the reply that echoes
@@ -240,14 +246,16 @@ extension Keyboard {
     /// nil on refusal or timeout. `wait` only lengthens the timeout.
     @discardableResult
     func send(_ packet: [UInt8], wait: TimeInterval = 0) -> [UInt8]? {
-        guard (try? transport.write(packet)) != nil else { return nil }
-        let deadline = Date().addingTimeInterval(max(wait, Proto.replyTimeout(for: packet)))
-        let head = Array(packet.prefix(4))
-        while Date() < deadline {
-            guard let r = readPacket(timeout: max(0.02, deadline.timeIntervalSinceNow)) else { return nil }
-            if r.count >= 2, r[0] == 0xFF, r[1] == 0xAA { return nil }
-            if r.count >= 4, Array(r.prefix(4)) == head { return r }
-        }
-        return nil
+        KeyboardLock.withLock(timeout: 10) { () -> [UInt8]? in
+            guard (try? transport.write(packet)) != nil else { return nil }
+            let deadline = Date().addingTimeInterval(max(wait, Proto.replyTimeout(for: packet)))
+            let head = Array(packet.prefix(4))
+            while Date() < deadline {
+                guard let r = readPacket(timeout: max(0.02, deadline.timeIntervalSinceNow)) else { return nil }
+                if r.count >= 2, r[0] == 0xFF, r[1] == 0xAA { return nil }
+                if r.count >= 4, Array(r.prefix(4)) == head { return r }
+            }
+            return nil
+        } ?? nil
     }
 }
