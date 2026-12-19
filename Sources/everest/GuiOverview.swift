@@ -204,9 +204,6 @@ struct OverviewPage: View {
             if !model.accessibilityOK {
                 AccessibilityBanner(model: model)
             }
-            if model.codexBarBlocked {
-                CodexBarBanner(model: model)
-            }
             // Hero
             VStack(spacing: 0) {
                 KeyboardHero(model: model, height: 360)
@@ -225,8 +222,6 @@ struct OverviewPage: View {
                 .padding(.bottom, 16)
             }
             .background(SurfaceBackground(radius: 18))
-
-            if model.padConnected { DisplayPadCard(model: model) }
 
             HStack(alignment: .top, spacing: 18) {
                 lightingTile
@@ -288,7 +283,7 @@ struct OverviewPage: View {
     }
 
     private var buttonsTile: some View {
-        Card(tr("section.buttons.title"), subtitle: model.daemonActive ? tr("overview.actionsActive") : tr("daemon.stopped"),
+        Card(tr("section.buttons.title"), subtitle: model.daemonActive ? tr("overview.actionsActive") : tr("device.disconnected"),
              icon: Section.buttons.icon, tint: Section.buttons.tint) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {

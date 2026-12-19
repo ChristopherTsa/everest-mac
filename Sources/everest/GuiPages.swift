@@ -361,9 +361,6 @@ struct ButtonsPage: View {
             if !model.accessibilityOK {
                 AccessibilityBanner(model: model)
             }
-            if !model.daemonRunning {
-                DaemonStoppedBanner(model: model, note: tr("buttons.daemonStoppedNote"))
-            }
 
             HStack(spacing: 14) {
                 IconBadge(icon: "rectangle.split.2x2", tint: tint, size: 28)
@@ -463,28 +460,6 @@ extension ActionKind {
     }
 }
 
-/// The daemon runs every key action; without it the keys do nothing.
-struct DaemonStoppedBanner: View {
-    @ObservedObject var model: EverestModel
-    let note: String
-
-    var body: some View {
-        HStack(spacing: 14) {
-            IconBadge(icon: "bolt.fill", tint: Theme.amber, size: 30)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(tr("buttons.daemonStopped")).font(.ui(13, .semibold)).foregroundStyle(Theme.text)
-                Text(note)
-                    .font(.ui(11.5)).foregroundStyle(Theme.textSecondary)
-            }
-            Spacer()
-            Button { model.toggleDaemon() } label: { Label(tr("common.start"), systemImage: "play.fill") }
-                .buttonStyle(.primary(Theme.amber))
-        }
-        .padding(14)
-        .background(SurfaceBackground(fill: Theme.amber.opacity(0.07)))
-    }
-}
-
 /// Name, picture and action of one screen key: D1–D4 on the keyboard or one
 /// of the DisplayPad's twelve.
 struct ButtonEditorCard: View {
@@ -500,7 +475,7 @@ struct ButtonEditorCard: View {
             HStack(spacing: 14) {
                 Button { appearance = AppearanceTarget(target: target) } label: {
                     KeyScreen(image: model.image(for: target), label: target.label, size: 64,
-                              uploading: model.uploading(target), factory: !target.isPad)
+                              uploading: model.uploading(target))
                         .overlay(alignment: .bottomTrailing) {
                             Image(systemName: "photo.badge.plus")
                                 .font(.ui(10, .bold)).foregroundStyle(.white)
@@ -520,9 +495,6 @@ struct ButtonEditorCard: View {
             Segmented(items: ActionKind.allCases.map { .init(value: $0, title: "", icon: $0.icon, help: $0.title) },
                       selection: Binding(get: { action.type }, set: { model.setButton(target, type: $0) }),
                       tint: tint, fill: true)
-            if model.button(target).live?.needsCodexBar == true, model.codexBarAccess != .noCodexBar {
-                CodexBarAccessRow(model: model)
-            }
             if action.type == .profile {
                 profileRow(value: action.value)
             } else if action.type == .spotify {
@@ -569,12 +541,11 @@ struct ButtonEditorCard: View {
                 }
                 .buttonStyle(.compact())
                 Button { model.restoreFactory(target) } label: {
-                    Label(tr(target.isPad ? "pad.clearKey" : "buttons.factoryValues"),
-                          systemImage: target.isPad ? "eraser" : "arrow.uturn.backward")
+                    Label(tr("buttons.factoryValues"), systemImage: "arrow.uturn.backward")
                 }
                 .buttonStyle(.compact(.ghost))
-                .disabled(!target.isPad && model.keysBusy)
-                .help(tr(target.isPad ? "pad.clearKeyHelp" : "buttons.factoryValuesHelp", target.label))
+                .disabled(model.keysBusy)
+                .help(tr("buttons.factoryValuesHelp", target.label))
                 Spacer()
                 Button {
                     ActionRunner.run(model.button(target).action)
@@ -982,42 +953,20 @@ struct SystemPage: View {
                                tr("system.keepRunningNote"),
                                Binding(get: { model.config.keepRunning },
                                        set: { model.config.keepRunning = $0; model.persist() }))
-                    Divider().overlay(Theme.stroke)
-                    settingRow(tr("system.autoDaemon"),
-                               tr("system.autoDaemonNote"),
-                               Binding(get: { model.config.daemonEnabled },
-                                       set: { _ in model.toggleDaemon() }))
                 }
             }
 
-            HStack(alignment: .top, spacing: 18) {
-                Card(tr("system.daemonTitle"), subtitle: tr("system.daemonSubtitle"),
-                     icon: "bolt.fill", tint: Section.buttons.tint) {
-                    HStack(spacing: 10) {
-                        StatusDot(on: model.daemonActive, color: Theme.indigo)
-                        Text(model.daemonActive ? tr("system.listening") : tr("system.stoppedState"))
-                            .font(.ui(14, .semibold)).foregroundStyle(Theme.text)
-                        Spacer()
-                        Button { model.toggleDaemon() } label: {
-                            Label(model.daemonRunning ? tr("common.stop") : tr("common.start"),
-                                  systemImage: model.daemonRunning ? "stop.fill" : "play.fill")
-                        }
-                        .buttonStyle(model.daemonRunning ? .secondary : .primary(Theme.indigo))
-                    }
+            Card(tr("system.monitoring"), subtitle: tr("system.monitoringNote"),
+                 icon: "chart.xyaxis.line", tint: Theme.emerald) {
+                Toggle(isOn: Binding(get: { model.config.monitorMode },
+                                     set: { model.config.monitorMode = $0; model.persist() })) {
+                    Text(tr("system.sendMetrics"))
+                        .font(.ui(12.5)).foregroundStyle(Theme.text)
                 }
-                Card(tr("system.monitoring"), subtitle: tr("system.monitoringNote"),
-                     icon: "chart.xyaxis.line", tint: Theme.emerald) {
-                    Toggle(isOn: Binding(get: { model.config.monitorMode },
-                                         set: { model.config.monitorMode = $0; model.persist() })) {
-                        Text(tr("system.sendMetrics"))
-                            .font(.ui(12.5)).foregroundStyle(Theme.text)
-                    }
-                    .toggleStyle(.switch)
-                    .tint(Theme.emerald)
-                    Caption(tr("system.metricsEvery"))
-                }
+                .toggleStyle(.switch)
+                .tint(Theme.emerald)
+                Caption(tr("system.metricsEvery"))
             }
-            .fixedSize(horizontal: false, vertical: true)
 
             Card(tr("system.keyboardCard"), subtitle: tr("system.keyboardCardNote"), icon: "keyboard", tint: tint) {
                 HStack(spacing: 12) {
@@ -1030,6 +979,11 @@ struct SystemPage: View {
                     Button { model.refreshDevice() } label: { Label(tr("common.refresh"), systemImage: "arrow.clockwise") }
                         .buttonStyle(.secondary)
                     Spacer()
+                    HStack(spacing: 6) {
+                        StatusDot(on: model.daemonActive, color: Theme.indigo)
+                        Text(model.daemonActive ? tr("daemon.keysActive") : tr("device.disconnected"))
+                            .font(.ui(12, .medium)).foregroundStyle(Theme.textSecondary)
+                    }
                 }
             }
 

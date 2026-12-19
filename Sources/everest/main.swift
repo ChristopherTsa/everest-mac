@@ -87,14 +87,10 @@ func usage() {
       monitor                       run the live monitor loop (Ctrl-C to stop)
 
     Night mode
-      night                         toggle night mode (keyboard lights, DisplayPad and sound off / back on)
-
-    DisplayPad
-      pad info|image|color|clear|brightness|keys
-                                    talk to the DisplayPad (`everest pad` for details)
+      night                         toggle night mode (keyboard lights and sound off / back on)
 
     Buttons daemon
-      listen [--no-pad]             watch D1-D4 and the DisplayPad, run the configured actions
+      listen                        watch D1-D4, run the configured actions
       config                        show the config file location and contents
       init-config                   write a starter config file
 
@@ -115,8 +111,6 @@ func usage() {
                                     by default; --lighting switches the slot and restores
                                     it; --upload N sends a test picture to key N, then
                                     resets that key)
-      selftest --pad [--draw]       the same for the DisplayPad (read-only; --draw shows a
-                                    test pattern on key 12 in RAM, then restores it)
 
     Misc
       gui                           open the graphical interface
@@ -611,7 +605,6 @@ case "listen":
     // presents UI and must not leave a second, unfinished Dock launch behind.
     NSApplication.shared.setActivationPolicy(.prohibited)
     Daemon.run(rest)
-case "pad": PadCommand.run(rest)
 case "night":
     NightMode.toggle()
     // The screens go to sleep a few seconds later: stay until then.

@@ -103,22 +103,17 @@ extension EverestModel {
         let fw = firmwareLighting
         let profile = UInt8(config.selectedProfile)
         let work = DispatchWorkItem { [weak self] in
-            LedPlayer.waitForStopped()
-            KeyboardLock.withLock(timeout: 10) {
-                guard let kb = try? Keyboard() else {
-                    DispatchQueue.main.async {
-                        self?.connected = false
-                        self?.report(tr("status.previewOnly"), error: true)
-                    }
-                    return
-                }
-                defer { kb.close() }
-                kb.apply(fw, save: true, profile: profile)
+            DaemonController.shared.perform({ ctx in
+                ctx.keyboard.apply(fw, save: true, profile: profile)
                 DispatchQueue.main.async {
                     self?.connected = true
                     self?.report(tr("status.effectApplied", fw.effect.title))
                 }
-            }
+            }, onUnavailable: {
+                DispatchQueue.main.async {
+                    self?.report(tr("status.previewOnly"), error: true)
+                }
+            })
         }
         pendingApply = work
         device.asyncAfter(deadline: .now() + delay, execute: work)
@@ -129,7 +124,7 @@ extension EverestModel {
 
     func updateEffect(_ mutate: (inout LedEffect) -> Void) {
         mutate(&effect)
-        player?.update(effect)
+        DaemonController.shared.updateMacEffect(effect)
         persistLightingSoon()
     }
 
@@ -138,8 +133,8 @@ extension EverestModel {
         source = .mac
         effect.kind = kind
         if kind != .solid { painting = false }
-        if let player {
-            player.update(effect)
+        if playing {
+            DaemonController.shared.updateMacEffect(effect)
         } else {
             startPlayer()
         }
@@ -168,27 +163,18 @@ extension EverestModel {
     }
 
     func startPlayer() {
-        guard player == nil else { return }
         source = .mac
         pendingApply?.cancel()
-        let p = LedPlayer(effect: effect)
-        p.onConnection = { [weak self] up in
-            DispatchQueue.main.async {
-                // A firmware block is reported by its own screen, not as "gone".
-                guard let self, self.firmwareBlock == nil else { return }
-                self.connected = up
-                self.report(up ? tr("status.keyboardConnected") : tr("status.keyboardGone"),
-                            error: !up)
-            }
+        if playing {
+            DaemonController.shared.updateMacEffect(effect)
+            return
         }
-        player = p
-        p.start(fps: 30)
+        DaemonController.shared.setMacEffect(effect)
         playing = true
     }
 
     func stopPlayer() {
-        player?.stop()
-        player = nil
+        DaemonController.shared.setMacEffect(nil)
         playing = false
     }
 

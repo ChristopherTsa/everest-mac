@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum Section: String, CaseIterable, Identifiable {
-    case overview, profiles, lighting, displays, buttons, displaypad, keyboard, system
+    case overview, profiles, lighting, displays, buttons, keyboard, system
     var id: String { rawValue }
 
     var title: String {
@@ -12,7 +12,6 @@ enum Section: String, CaseIterable, Identifiable {
         case .lighting: return tr("lighting.title")
         case .displays: return tr("section.displays.title")
         case .buttons: return tr("section.buttons.title")
-        case .displaypad: return tr("section.displaypad.title")
         case .keyboard: return tr("section.keyboard.title")
         case .system: return tr("section.system.title")
         }
@@ -25,7 +24,6 @@ enum Section: String, CaseIterable, Identifiable {
         case .lighting: return tr("section.lighting.subtitle")
         case .displays: return tr("section.displays.subtitle")
         case .buttons: return tr("section.buttons.subtitle")
-        case .displaypad: return tr("section.displaypad.subtitle")
         case .keyboard: return tr("section.keyboard.subtitle")
         case .system: return tr("section.system.subtitle")
         }
@@ -38,7 +36,6 @@ enum Section: String, CaseIterable, Identifiable {
         case .lighting: return "light.max"
         case .displays: return "circle.circle"
         case .buttons: return "square.grid.2x2.fill"
-        case .displaypad: return "rectangle.split.3x1.fill"
         case .keyboard: return "keyboard"
         case .system: return "gearshape.fill"
         }
@@ -51,7 +48,6 @@ enum Section: String, CaseIterable, Identifiable {
         case .lighting: return Theme.pink
         case .displays: return Theme.cyan
         case .buttons: return Theme.indigo
-        case .displaypad: return Theme.sky
         case .keyboard: return Theme.emerald
         case .system: return Theme.amber
         }
@@ -107,24 +103,11 @@ final class EverestModel: ObservableObject {
     @Published var firmwareBlock: FirmwareBlock?
     @Published var progress: Double? = nil
     @Published var daemonRunning = false
-    /// The DisplayPad is plugged in (USB presence only; the daemon talks to it).
-    @Published var padConnected = DisplayPad.isPresent
-    /// What the daemon reports about the pad (nil while it is not running).
-    @Published var padState: PadState?
-    /// Values shown on live pad keys in the app (sampled every 2 s while
-    /// a key of the selected profile shows one).
+    /// Values shown in the dial preview (pushed by `DaemonController` in
+    /// monitor mode, or sampled locally when monitor mode is off).
     @Published var liveSample = MetricsSample()
-    /// Pad live tiles as last drawn for the window: key index → (what it shows, picture).
-    var liveTileCache: [Int: (String, NSImage)] = [:]
     /// Night mode is on (the state file, checked with the device status).
     @Published var nightMode = NightMode.active
-    /// Mac-rendered lighting paused for the night, to resume in the morning.
-    var playerPausedForNight = false
-    /// Whether the app may read CodexBar's data (checked with the live values).
-    @Published var codexBarAccess = CodexBarUsage.access
-    /// The DisplayPad gets its own queue: a pad that does not answer must not
-    /// hold up the keyboard.
-    let padQueue = DispatchQueue(label: "everest.pad", qos: .userInitiated)
     /// Layout the keyboard reports (nil until it has been read).
     @Published var detectedLayout: KeyboardLayout?
     /// What the app draws and animates: the manual choice, else the detected
@@ -146,9 +129,7 @@ final class EverestModel: ObservableObject {
 
     let colorTarget = ColorEditTarget()
     var editing: ColorTarget?
-    var player: LedPlayer?
     var previewTimer: Timer?
-    var daemonProcess: Process?
     var pendingApply: DispatchWorkItem?
     var pendingSave: DispatchWorkItem?
     var pendingTextSave: DispatchWorkItem?
@@ -180,20 +161,12 @@ final class EverestModel: ObservableObject {
     // State used by the extensions in GuiModel+*.swift (stored properties
     // cannot live in an extension).
     var profileTimer: Timer?
-    var followTimer: Timer?
-    /// Date of the daemon's `AttachedFile` last followed.
-    var attachedStamp: Date?
-    /// Date of the daemon's `KeyboardState` last applied.
-    var keyboardStateStamp: Date?
     var lastAppliedBoardSettingsAt: TimeInterval?
-    var pollingDevice = false
-    var refreshingDevice = false
-    var playerPausedForSleep = false
-    private var lastDaemonProfile: Int?
     let switcher = AutoSwitcher()
-    var unreadableStreak = 0
-    /// Restarts of the daemon in a row, for the back-off.
-    var daemonRestarts = 0
+    /// Consecutive retries when `listen.lock` is held by another listener.
+    var daemonStartRetries = 0
+    /// Monotonic counter so debounced dial-settings writes ignore stale replies.
+    var dialSettingsGen: UInt64 = 0
     @Published var keyUpload: KeyUpload?
     @Published var dialUploading = false
     @Published var dialSettings: DialSettings?
@@ -211,48 +184,30 @@ final class EverestModel: ObservableObject {
     // MARK: - Lifecycle
 
     func start() {
-        // A profile key tried from the app (Test button) switches here.
+        // Profile actions (from D1–D4, DisplayPad, or UI Test button) route
+        // through the in-process controller when the keyboard is connected, or
+        // switch locally when offline.
         ActionRunner.profileHandler = { [weak self] value in
             DispatchQueue.main.async {
-                guard let self, let target = ProfileRequest.resolve(value, current: self.config.selectedProfile, config: self.config)
-                else { return }
-                self.switchProfile(to: target)
+                guard let self else { return }
+                if self.daemonRunning && self.connected {
+                    ProfileRequest.post(value)
+                } else if let target = ProfileRequest.resolve(value, current: self.config.selectedProfile, config: self.config) {
+                    self.switchProfile(to: target)
+                }
             }
         }
         previewTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.tickPreview() }
         }
-        if config.daemonEnabled {
-            startDaemon()
-            if let ks = KeyboardState.read(), ks.isLive {
-                keyboardStateStamp = KeyboardState.stamp
-                applyKeyboardState(ks)
-            }
-        } else {
-            refreshDevice()
-            // The daemon neutralises the keys itself when it connects.
-            if !config.keepFlashActions && !Self.snapshotMode {
-                let slot = config.selectedProfile
-                device.async { [weak self] in
-                    guard self != nil, !NeutralisedProfiles.contains(slot) else { return }
-                    KeyboardLock.withLock(timeout: 15) {
-                        guard let kb = try? Keyboard() else { return }
-                        defer { kb.close() }
-                        if kb.neutraliseKeyActions() { NeutralisedProfiles.mark(slot) }
-                    }
-                }
-            }
-        }
+        startDaemon()
         // A profile on a Mac-rendered effect plays it from launch, not only
         // after a profile change.
         if source == .mac, !Self.snapshotMode {
-            if NightMode.active { playerPausedForNight = true } else { startPlayer() }
+            startPlayer()
         }
         profileTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.pollProfile() }
-        }
-        followTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.followDaemonProfile() }
         }
         pollProfile()
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -261,41 +216,13 @@ final class EverestModel: ObservableObject {
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             Task { @MainActor [weak self] in self?.frontAppChanged(app?.bundleIdentifier) }
         }
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.player != nil else { return }
-                self.stopPlayer()
-                self.playerPausedForSleep = true
-            }
-        }
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
-                Task { @MainActor [weak self] in
-                    guard let self, self.playerPausedForSleep else { return }
-                    self.playerPausedForSleep = false
-                    if self.source == .mac, !NightMode.active { self.startPlayer() }
-                }
-            }
-        }
     }
 
-    /// Follow the keyboard: the dial's Profile menu changes it too.
-    /// The daemon switches the keyboard and pad off; the app pauses the
-    /// lighting it renders itself, and resumes it when night mode ends.
+    /// Follow Night Mode state for the UI (`DaemonController` suspends and
+    /// resumes Mac-rendered lighting automatically on the worker thread).
     func followNightMode() {
         let night = NightMode.active
         if night != nightMode { nightMode = night }
-        if night, player != nil {
-            stopPlayer()
-            playerPausedForNight = true
-        } else if !night, playerPausedForNight {
-            playerPausedForNight = false
-            if source == .mac { startPlayer() }
-        }
     }
 
     /// Accessibility, for the banner and the dot on the menu-bar icon. While
@@ -328,16 +255,10 @@ final class EverestModel: ObservableObject {
     private func setAccessibility(_ granted: Bool) {
         guard granted != accessibilityOK else { return }
         accessibilityOK = granted
-        guard granted, let old = daemonProcess else { return }
-        stopDaemon()
-        // Once the old one has let go of its lock.
-        DispatchQueue.global().async { [weak self] in
-            old.waitUntilExit()
-            DispatchQueue.main.async {
-                guard let self, self.config.daemonEnabled, !self.quitting else { return }
-                self.startDaemon()
-            }
-        }
+        guard granted, daemonRunning else { return }
+        // Restart Accessibility-gated event taps in-process without dropping
+        // the active keyboard HID session.
+        DaemonController.shared.restartAccessibilityTaps()
     }
 
     /// Assign only a new value: every assignment to a `@Published` property
@@ -362,23 +283,6 @@ final class EverestModel: ObservableObject {
         NSApp.windows.contains { $0.isVisible && $0.occlusionState.contains(.visible) && $0.contentView is NSHostingView<RootView> }
     }
 
-    /// With the daemon running, follow the profile and keyboard state it
-    /// publishes (dial menu, app switching, modules) within a quarter of a second.
-    func followDaemonProfile() {
-        followKeyboardState()
-        followAttachedModules()
-        guard daemonRunning, let p = ActiveProfileFile.read(), p != lastDaemonProfile else { return }
-        lastDaemonProfile = p
-        follow(profile: p)
-    }
-
-    private func followKeyboardState() {
-        guard daemonRunning, let stamp = KeyboardState.stamp, stamp != keyboardStateStamp else { return }
-        keyboardStateStamp = stamp
-        guard let ks = KeyboardState.read(), ks.isLive else { return }
-        applyKeyboardState(ks)
-    }
-
     func applyKeyboardState(_ ks: KeyboardState) {
         switch ks.status {
         case .sleeping:
@@ -388,7 +292,6 @@ final class EverestModel: ObservableObject {
         case .absent:
             update(\.connected, false)
             update(\.firmwareBlock, nil)
-            unreadableStreak = 0
             update(\.dialSettings, nil)
             update(\.indicatorLedsOn, nil)
             update(\.gameModeOptions, nil)
@@ -398,7 +301,6 @@ final class EverestModel: ObservableObject {
             update(\.dialMode, "—")
             return
         case .unreadable:
-            if player != nil { return }
             update(\.connected, true)
             update(\.firmware, "—")
             update(\.attached, tr("device.blocked"))
@@ -429,7 +331,6 @@ final class EverestModel: ObservableObject {
         case .connected:
             update(\.connected, true)
             update(\.firmwareBlock, nil)
-            unreadableStreak = 0
             if let fw = ks.firmware { update(\.firmware, fw) }
             if let mode = ks.dialMode { update(\.dialMode, mode) }
             update(\.attached, attachedSummary(for: ks.arrangement))
@@ -461,20 +362,7 @@ final class EverestModel: ObservableObject {
         }
     }
 
-    /// The daemon saw a numpad or dock plugged, unplugged or moved to the other
-    /// side (`AttachedFile`): draw the board that way without opening a second
-    /// HID handle.
-    private func followAttachedModules() {
-        guard daemonRunning, let stamp = AttachedFile.stamp, stamp != attachedStamp else { return }
-        attachedStamp = stamp
-        guard let a = AttachedFile.read(), a != config.lastArrangement else { return }
-        config.lastArrangement = a
-        persist()
-        applyLayout()
-        update(\.attached, attachedSummary(for: a))
-    }
-
-    private func follow(profile p: Int) {
+    func follow(profile p: Int) {
         guard p != config.selectedProfile else { return }
         if config.profileIndex(p) == nil {
             // A hardware profile the app has not named yet.
@@ -488,21 +376,14 @@ final class EverestModel: ObservableObject {
         // keyboard in custom mode: put the new profile's own effect back.
         if !NightMode.active, leavingMac, let i = config.profileIndex(p), config.profiles[i].lighting?.source != .mac {
             let profile = config.profiles[i]
-            device.async {
-                LedPlayer.waitForStopped()
-                KeyboardLock.withLock(timeout: 10) {
-                    guard let kb = try? Keyboard() else { return }
-                    defer { kb.close() }
-                    ProfileSwitch.relight(profile, keyboard: kb)
-                }
+            DaemonController.shared.perform { ctx in
+                ProfileSwitch.relight(profile, keyboard: ctx.keyboard)
             }
         }
     }
 
     func pollProfile() {
         checkAccessibility()
-        update(\.padConnected, DisplayPad.isPresent)
-        update(\.padState, daemonRunning && padConnected ? PadState.read() : nil)
         // Open at login can be switched off in System Settings too: the
         // System page follows it while the window is open.
         if windowShown {
@@ -510,92 +391,14 @@ final class EverestModel: ObservableObject {
             update(\.launchAtLogin, status == .enabled)
             if status == .enabled, loginItemNote == tr("status.loginApproval") { update(\.loginItemNote, nil) }
         }
-        // Live pad keys and the dial's preview of a Mac value are only drawn
-        // in the window: no sampling for nothing.
-        if windowShown, config.padButtons.contains(where: { $0.live != nil }) || dialShowsMacValue {
-            // What the listener sent the dial, when it runs: the same figures.
-            update(\.liveSample, (daemonRunning ? SentSample.read() : nil) ?? Metrics.latest(maxAge: 1.5))
-        }
-        if config.padButtons.contains(where: { $0.live?.needsCodexBar == true }) {
-            let access = CodexBarUsage.access
-            if access != codexBarAccess { codexBarAccess = access }
+        // The dial's preview of a Mac value is only drawn while the window is
+        // visible. While monitor mode is on, `DaemonController` pushes samples
+        // directly via `onMetrics`.
+        if windowShown, dialShowsMacValue, !config.monitorMode {
+            update(\.liveSample, Metrics.latest(maxAge: 1.5))
         }
         reloadConfigIfChanged()
         followNightMode()
-
-        // While the daemon is running, it owns the vendor channel and publishes
-        // `.keyboard-state`: never open a competing HID handle every 2 s.
-        if daemonRunning {
-            if let ks = KeyboardState.read(), ks.isLive {
-                keyboardStateStamp = KeyboardState.stamp
-                applyKeyboardState(ks)
-            } else if !Keyboard.isPresent {
-                update(\.connected, false)
-                update(\.firmwareBlock, nil)
-                update(\.attached, tr("device.notConnected"))
-            }
-            return
-        }
-
-        // Daemon disabled: stay off the channel during uploads or if a previous
-        // poll is still in flight (prevents unbounded queue backlog on timeout).
-        guard !keysBusy, !FlashBusy.active, !pollingDevice else { return }
-        guard Keyboard.isPresent else {
-            update(\.connected, false)
-            update(\.firmwareBlock, nil)
-            unreadableStreak = 0
-            update(\.attached, tr("device.notConnected"))
-            return
-        }
-        let streaming = player != nil
-        pollingDevice = true
-        device.async { [weak self] in
-            defer {
-                DispatchQueue.main.async { self?.pollingDevice = false }
-            }
-            KeyboardLock.withLock(timeout: 5) {
-                guard let kb = try? Keyboard(allowUnsupported: true) else {
-                    DispatchQueue.main.async {
-                        self?.update(\.connected, false)
-                        self?.update(\.firmwareBlock, nil)
-                        self?.update(\.attached, tr("device.notConnected"))
-                    }
-                    return
-                }
-                defer { kb.close() }
-                // The periodic check also notices a keyboard swapped or updated
-                // while the app runs.
-                // While the Mac effect streams 30 frames a second, a lost
-                // firmware reply is the busy channel, not a locked keyboard.
-                if let block = FirmwareBlock(version: kb.firmwareVersion), !(streaming && block == .unreadable) {
-                    let fw = kb.firmwareVersion.map { String(format: "%x", $0) } ?? "—"
-                    DispatchQueue.main.async {
-                        guard let self, self.confirmBlock(block) else { return }
-                        self.connected = true
-                        self.firmware = fw
-                        self.attached = tr("device.blocked")
-                        self.firmwareBlock = block
-                        self.enforceFirmwareBlock()
-                    }
-                    return
-                }
-                // A lost reply is not "profile 1": keep what the app shows.
-                let known = kb.activeProfile.map(Int.init) ?? kb.knownProfile().map(Int.init)
-                let mode = kb.state().map { $0.knownDialMenuName ?? "?" }
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    let wasConnected = self.connected
-                    self.update(\.connected, true)
-                    if let mode { self.update(\.dialMode, mode) }
-                    if self.firmwareBlock != nil || !wasConnected {
-                        self.firmwareBlock = nil
-                        self.unreadableStreak = 0
-                        self.refreshDevice()
-                    }
-                    if let p = known { self.follow(profile: p) }
-                }
-            }
-        }
     }
 
     // MARK: - Status
@@ -605,23 +408,9 @@ final class EverestModel: ObservableObject {
         statusIsError = error
     }
 
-
-    /// A wrong version is acted on at once; a *missing* answer only when it
-    /// happens twice in a row (one lost reply on a busy channel must not
-    /// flash the block screen). Writes stay refused either way.
-    func confirmBlock(_ block: FirmwareBlock) -> Bool {
-        guard block == .unreadable else { unreadableStreak = 0; return true }
-        // The Mac effect streams 30 frames a second: a lost firmware reply
-        // is the busy channel, not a keyboard to lock out (every check —
-        // polling or refreshDevice — goes through here).
-        if player != nil { unreadableStreak = 0; return false }
-        unreadableStreak += 1
-        return unreadableStreak >= 2 || firmwareBlock != nil
-    }
-
-    /// True when the D1–D4 listener is really serving the keys: its process
-    /// idles while the keyboard is refused.
-    var daemonActive: Bool { daemonRunning && firmwareBlock == nil }
+    /// True when the keyboard is connected, supported, and actively served by
+    /// the in-process `DaemonController`.
+    var daemonActive: Bool { daemonRunning && connected && firmwareBlock == nil }
 
     /// A keyboard on an untested firmware is left strictly alone: the Mac
     /// effects player and the daemon refuse to open it themselves (see

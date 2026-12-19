@@ -45,9 +45,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         refreshIcon()
         // The icon dims while the keyboard is away and shows a dot for
         // something to do, listed first in the menu.
-        model.$connected.combineLatest(model.$accessibilityOK, model.updates.$phase, model.$codexBarAccess)
+        model.$connected.combineLatest(model.$accessibilityOK, model.updates.$phase)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _, _, _, _ in self?.refreshIcon() }
+            .sink { [weak self] _, _, _ in self?.refreshIcon() }
             .store(in: &bag)
     }
 
@@ -56,12 +56,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private func refreshIcon() {
         // A dot: a permission is missing, or an update is waiting; the
         // tooltip says which, the top of the menu fixes it.
-        let img = BrandMark.menuBarImage(dot: !model.accessibilityOK || model.codexBarBlocked || updateWaiting)
+        let img = BrandMark.menuBarImage(dot: !model.accessibilityOK || updateWaiting)
         img.accessibilityDescription = "Everest"
         item.button?.image = img
         item.button?.appearsDisabled = !model.connected
         item.button?.toolTip = !model.accessibilityOK ? tr("menu.tipAccessibility")
-            : model.codexBarBlocked ? tr("menu.tipCodexBar")
             : updateWaiting ? tr("menu.tipUpdate") : "Everest"
     }
 
@@ -83,12 +82,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         if !model.accessibilityOK {
             menu.addItem(alert(tr("menu.allowAccessibility"), symbol: "exclamationmark.triangle.fill") { [openWindow] in
                 openWindow(.system)
-            })
-            alerts = true
-        }
-        if model.codexBarBlocked {
-            menu.addItem(alert(tr("menu.codexBarAccess"), symbol: "exclamationmark.triangle.fill") { [openWindow] in
-                openWindow(.displaypad)
             })
             alerts = true
         }

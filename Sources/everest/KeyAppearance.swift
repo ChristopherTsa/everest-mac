@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 /// installed app (its icon; the key opens it or brings it forward), or any
 /// image.
 struct KeyAppearanceSheet: View {
-    enum Tab: Hashable { case presets, apps, image, live, nowPlaying }
+    enum Tab: Hashable { case presets, apps, image, nowPlaying }
 
     @ObservedObject var model: EverestModel
     let target: KeyTarget
@@ -19,23 +19,21 @@ struct KeyAppearanceSheet: View {
     @State private var pickingApp = false
     @State private var started = false
     private var myUpload: EverestModel.KeyUpload? {
-        !target.isPad && model.keyUpload?.button == target.index ? model.keyUpload : nil
+        model.keyUpload?.button == target.index ? model.keyUpload : nil
     }
-    /// The DisplayPad takes a picture in a fraction of a second: no upload
-    /// panel, the sheet closes at once.
-    private var busy: Bool { !target.isPad && model.keyUpload != nil }
+    private var busy: Bool { model.keyUpload != nil }
     private var tint: Color { target.tint }
 
     private func begin(_ run: () -> Void) {
         run()
-        if target.isPad { dismiss() } else { started = true }
+        started = true
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 14) {
                 KeyScreen(image: model.image(for: target), label: target.label, size: 52,
-                          uploading: myUpload?.progress, factory: !target.isPad)
+                          uploading: myUpload?.progress)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(tr("keyappearance.title", target.label)).font(.ui(17, .bold)).foregroundStyle(Theme.text)
                     Text(tr("keyappearance.subtitle"))
@@ -57,11 +55,8 @@ struct KeyAppearanceSheet: View {
             }
             Segmented(items: [.init(value: Tab.presets, title: tr("keyappearance.presets"), icon: "square.grid.3x3.fill"),
                               .init(value: Tab.apps, title: tr("keyappearance.apps"), icon: "app.dashed"),
-                              .init(value: Tab.image, title: tr("mode.image"), icon: "photo")]
-                              // Live values: DisplayPad keys only (D1–D4 pictures live in flash).
-                              + (target.isPad ? [.init(value: Tab.live, title: tr("keyappearance.live"), icon: "gauge.with.dots.needle.50percent")] : [])
-                              // The Spotify cover: D1–D4, as Base Camp.
-                              + (target.isPad ? [] : [.init(value: Tab.nowPlaying, title: tr("keyappearance.nowPlaying"), icon: "music.note")]),
+                              .init(value: Tab.image, title: tr("mode.image"), icon: "photo"),
+                              .init(value: Tab.nowPlaying, title: tr("keyappearance.nowPlaying"), icon: "music.note")],
                       selection: $tab, tint: tint, fill: true)
 
             Group {
@@ -69,7 +64,6 @@ struct KeyAppearanceSheet: View {
                 case .presets: presets
                 case .apps: appsTab
                 case .image: imageTab
-                case .live: liveTab
                 case .nowPlaying: nowPlayingTab
                 }
             }
@@ -189,37 +183,6 @@ struct KeyAppearanceSheet: View {
         }
     }
 
-    // MARK: Live
-
-    private var liveTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Toggle(isOn: $withAction) {
-                Text(tr("keyappearance.liveAction")).font(.ui(12.5)).foregroundStyle(Theme.text)
-            }
-            .toggleStyle(.switch)
-            Caption(tr("keyappearance.liveNote"), icon: "info.circle")
-            if CodexBarUsage.isAvailable {
-                Caption(tr("keyappearance.liveCodexBar"), icon: "sparkle")
-                CodexBarAccessRow(model: model)
-            }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 6), spacing: 12) {
-                ForEach(LiveMetric.allCases.filter(\.isAvailable), id: \.self) { m in
-                    PickerTile(title: m.title, subtitle: nil) {
-                        Group {
-                            if let cg = LiveTiles.image(m, sample: model.liveSample, side: 128) {
-                                Image(nsImage: NSImage(cgImage: cg, size: NSSize(width: 64, height: 64))).resizable()
-                            }
-                        }
-                        .frame(width: 64, height: 64)
-                    } action: {
-                        begin { model.setLive(m, to: target.index, withAction: withAction) }
-                    }
-                }
-            }
-            Spacer()
-        }
-    }
-
     // MARK: Now playing
 
     private var nowPlayingTab: some View {
@@ -269,7 +232,7 @@ struct KeyAppearanceSheet: View {
                 .frame(width: 150, height: 150)
                 VStack(alignment: .leading, spacing: 10) {
                     Text(tr("keyappearance.ownImage")).font(.ui(14, .semibold)).foregroundStyle(Theme.text)
-                    Text(tr(target.isPad ? "pad.ownImageNote" : "keyappearance.ownImageNote"))
+                    Text(tr("keyappearance.ownImageNote"))
                         .font(.ui(12)).foregroundStyle(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
@@ -279,8 +242,7 @@ struct KeyAppearanceSheet: View {
                             model.resetButtonIcon(target)
                             dismiss()
                         } label: {
-                            Label(tr(target.isPad ? "pad.noImage" : "displays.factoryIcon"),
-                                  systemImage: target.isPad ? "eraser" : "arrow.uturn.backward")
+                            Label(tr("displays.factoryIcon"), systemImage: "arrow.uturn.backward")
                         }
                             .buttonStyle(.secondary)
                     }

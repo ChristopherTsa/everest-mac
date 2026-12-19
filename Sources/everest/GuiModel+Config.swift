@@ -56,6 +56,7 @@ extension EverestModel {
         pendingTextSave = nil
         config.save()
         configStamp = Config.fileStamp
+        DaemonController.shared.notifyConfigChanged()
     }
 
     /// For text fields: save once typing pauses, not on every keystroke (the
@@ -88,7 +89,7 @@ extension EverestModel {
             firmwareLighting = lighting.firmware
             effect = lighting.mac
             if source == .mac {
-                if NightMode.active { playerPausedForNight = true } else { startPlayer() }
+                startPlayer()
             }
         } else if lighting.firmware != firmwareLighting {
             // The daemon saved a brightness set on the dial: show it, and do
@@ -168,47 +169,58 @@ extension EverestModel {
         let slot = config.selectedProfile
         device.async { [weak self] in
             let started = Date()
+            let bytes: [UInt8]
             do {
-                let bytes = try ImageTools.rgb565(path: url.path, width: Keyboard.iconW, height: Keyboard.iconH)
-                guard let token = KeyboardLock.acquire(timeout: 30) else {
-                    throw NSError(domain: "everest", code: 1, userInfo: [NSLocalizedDescriptionKey: tr("device.keyboardMissing")])
-                }
-                defer { token.release() }
-                FlashBusy.set()
-                defer { FlashBusy.clear() }
-                guard let kb = try? Keyboard() else {
-                    throw NSError(domain: "everest", code: 1, userInfo: [NSLocalizedDescriptionKey: tr("device.keyboardMissing")])
-                }
-                defer { kb.close() }
-                try kb.uploadIcon(button: button, image: bytes, slot: slot) { pct in
-                    DispatchQueue.main.async {
-                        self?.progress = Double(pct) / 100.0
-                        self?.keyUpload?.progress = Double(pct) / 100.0
-                    }
-                }
-                let seconds = Int(Date().timeIntervalSince(started).rounded())
-                DispatchQueue.main.async {
-                    // The slot is the keyboard profile it went to, even if
-                    // another profile was selected meanwhile.
-                    if let self, let i = self.config.profileIndex(slot) {
-                        self.config.profiles[i].buttons[button].iconPath = url.path
-                        // A picture chosen by hand: the key stops following Spotify.
-                        self.config.profiles[i].buttons[button].nowPlaying = nil
-                        self.persist()
-                    }
-                    self?.progress = nil
-                    self?.keyUpload?.progress = 1
-                    self?.keyUpload?.finished = true
-                    self?.report(tr("status.iconSent", "D\(button + 1)", seconds))
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self?.keyUpload = nil }
-                }
+                bytes = try ImageTools.rgb565(path: url.path, width: Keyboard.iconW, height: Keyboard.iconH)
             } catch {
                 DispatchQueue.main.async {
                     self?.progress = nil
                     self?.keyUpload = nil
                     self?.report(tr("status.uploadFailedKey", "D\(button + 1)", error.localizedDescription), error: true)
                 }
+                return
             }
+
+            let finishFailure = { (message: String) in
+                DispatchQueue.main.async {
+                    self?.progress = nil
+                    self?.keyUpload = nil
+                    self?.report(tr("status.uploadFailedKey", "D\(button + 1)", message), error: true)
+                }
+            }
+
+            DaemonController.shared.perform({ ctx in
+                FlashBusy.set()
+                defer { FlashBusy.clear() }
+                do {
+                    try ctx.keyboard.uploadIcon(button: button, image: bytes, slot: slot) { pct in
+                        DispatchQueue.main.async {
+                            self?.progress = Double(pct) / 100.0
+                            self?.keyUpload?.progress = Double(pct) / 100.0
+                        }
+                    }
+                    let seconds = Int(Date().timeIntervalSince(started).rounded())
+                    DispatchQueue.main.async {
+                        // The slot is the keyboard profile it went to, even if
+                        // another profile was selected meanwhile.
+                        if let self, let i = self.config.profileIndex(slot) {
+                            self.config.profiles[i].buttons[button].iconPath = url.path
+                            // A picture chosen by hand: the key stops following Spotify.
+                            self.config.profiles[i].buttons[button].nowPlaying = nil
+                            self.persist()
+                        }
+                        self?.progress = nil
+                        self?.keyUpload?.progress = 1
+                        self?.keyUpload?.finished = true
+                        self?.report(tr("status.iconSent", "D\(button + 1)", seconds))
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self?.keyUpload = nil }
+                    }
+                } catch {
+                    finishFailure(error.localizedDescription)
+                }
+            }, onUnavailable: {
+                finishFailure(tr("device.keyboardMissing"))
+            })
         }
     }
 
@@ -299,36 +311,46 @@ extension EverestModel {
         progress = 0
         report(tr("status.sendingImage"))
         device.async { [weak self] in
+            let bytes: [UInt8]
             do {
-                let bytes = try ImageTools.rgb565(path: url.path, width: Keyboard.mainW, height: Keyboard.mainH)
-                guard let token = KeyboardLock.acquire(timeout: 30) else {
-                    throw NSError(domain: "everest", code: 1, userInfo: [NSLocalizedDescriptionKey: tr("device.keyboardMissing")])
-                }
-                defer { token.release() }
-                FlashBusy.set()
-                defer { FlashBusy.clear() }
-                guard let kb = try? Keyboard() else {
-                    throw NSError(domain: "everest", code: 1, userInfo: [NSLocalizedDescriptionKey: tr("device.keyboardMissing")])
-                }
-                defer { kb.close() }
-                try kb.uploadMainDisplay(image: bytes) { pct in
-                    DispatchQueue.main.async { self?.progress = Double(pct) / 100.0 }
-                }
-                DispatchQueue.main.async {
-                    self?.dialUploading = false
-                    self?.config.dialImagePath = url.path
-                    self?.persist()
-                    self?.progress = nil
-                    self?.report(tr("status.dialImageSent"))
-                    if self?.daemonRunning != true { self?.refreshDevice() }
-                }
+                bytes = try ImageTools.rgb565(path: url.path, width: Keyboard.mainW, height: Keyboard.mainH)
             } catch {
                 DispatchQueue.main.async {
                     self?.dialUploading = false
                     self?.progress = nil
                     self?.report(tr("status.uploadFailed", error.localizedDescription), error: true)
                 }
+                return
             }
+
+            let finishFailure = { (message: String) in
+                DispatchQueue.main.async {
+                    self?.dialUploading = false
+                    self?.progress = nil
+                    self?.report(tr("status.uploadFailed", message), error: true)
+                }
+            }
+
+            DaemonController.shared.perform({ ctx in
+                FlashBusy.set()
+                defer { FlashBusy.clear() }
+                do {
+                    try ctx.keyboard.uploadMainDisplay(image: bytes) { pct in
+                        DispatchQueue.main.async { self?.progress = Double(pct) / 100.0 }
+                    }
+                    DispatchQueue.main.async {
+                        self?.dialUploading = false
+                        self?.config.dialImagePath = url.path
+                        self?.persist()
+                        self?.progress = nil
+                        self?.report(tr("status.dialImageSent"))
+                    }
+                } catch {
+                    finishFailure(error.localizedDescription)
+                }
+            }, onUnavailable: {
+                finishFailure(tr("device.keyboardMissing"))
+            })
         }
     }
 
@@ -399,24 +421,15 @@ extension EverestModel {
         next = next.clamped()
         dialSettings = next
         pendingDialSettingsWrite?.cancel()
+        dialSettingsGen &+= 1
+        let writeGen = dialSettingsGen
         let wanted = next
-        var work: DispatchWorkItem!
-        work = DispatchWorkItem { [weak self] in
-            LedPlayer.waitForStopped()
-            let acquired = KeyboardLock.withLock(timeout: 10) { () -> Bool in
-                guard let kb = try? Keyboard() else {
-                    DispatchQueue.main.async {
-                        guard let self, self.pendingDialSettingsWrite === work else { return }
-                        self.pendingDialSettingsWrite = nil
-                        self.connected = false
-                        self.report(tr("device.keyboardUnavailable"), error: true)
-                    }
-                    return true
-                }
-                defer { kb.close() }
-                let applied = kb.setDialSettings(wanted)
+        let work = DispatchWorkItem { [weak self] in
+            DaemonController.shared.perform({ ctx in
+                let applied = ctx.keyboard.setDialSettings(wanted)
+                if let applied { ctx.snapshot.dialSettings = applied }
                 DispatchQueue.main.async {
-                    guard let self, self.pendingDialSettingsWrite === work else { return }
+                    guard let self, self.dialSettingsGen == writeGen else { return }
                     self.pendingDialSettingsWrite = nil
                     if let applied {
                         self.dialSettings = applied
@@ -425,15 +438,13 @@ extension EverestModel {
                         self.report(tr("displays.dial.settingsFailed"), error: true)
                     }
                 }
-                return true
-            }
-            if acquired == nil {
+            }, onUnavailable: {
                 DispatchQueue.main.async {
-                    guard let self, self.pendingDialSettingsWrite === work else { return }
+                    guard let self, self.dialSettingsGen == writeGen else { return }
                     self.pendingDialSettingsWrite = nil
-                    self.report(tr("displays.dial.settingsFailed"), error: true)
+                    self.report(tr("device.keyboardUnavailable"), error: true)
                 }
-            }
+            })
         }
         pendingDialSettingsWrite = work
         device.asyncAfter(deadline: .now() + debounce, execute: work)

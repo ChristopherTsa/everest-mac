@@ -11,11 +11,10 @@ extension EverestModel {
 
 
     func frontAppChanged(_ bundleID: String?) {
-        // The daemon follows the front app itself while it has a keyboard
-        // (the app then follows the keyboard); doing both sent every switch
-        // twice. Without a keyboard the app does it, and the DisplayPad
-        // follows the saved selection. Never in the middle of an upload.
-        guard !daemonRunning || !connected, !keysBusy else { return }
+        // When the keyboard is connected, the worker thread handles front-app
+        // switching directly. Without a keyboard, switch locally so the
+        // DisplayPad follows the saved selection.
+        guard !connected, !keysBusy else { return }
         if let target = switcher.update(frontApp: bundleID, current: config.selectedProfile, config: config) {
             switchProfile(to: target, byFrontApp: true)
         }
@@ -38,7 +37,7 @@ extension EverestModel {
         painting = false
         persist()
         if startMacPlayer, config.lighting?.source == .mac {
-            if NightMode.active { playerPausedForNight = true } else { startPlayer() }
+            startPlayer()
         }
     }
 
@@ -50,39 +49,34 @@ extension EverestModel {
         load(profile: id, startMacPlayer: false)
         let p = config.profiles[i]
         if let raw = p.dialMode { config.mainDisplayMode = raw }
-        // The daemon neutralises the key actions when it sees the new profile.
-        let neutralise = !config.keepFlashActions && !daemonRunning
-        // New profiles are set up by the daemon alone when it runs (two
-        // processes at once wiped the keyboard); without it, here.
-        let prepare = !daemonRunning
+        let neutralise = !config.keepFlashActions
         let night = NightMode.active
         let digital = config.clockStyle == "digital"
-        let cfg = config
-        device.async { [weak self] in
-            LedPlayer.waitForStopped()
-            KeyboardLock.withLock(timeout: 15) {
-                guard let kb = try? Keyboard() else { return }
-                defer { kb.close() }
-                if prepare { ProfileSwitch.prepareProfiles(cfg, keyboard: kb) { _ in } }
-                ProfileSwitch.activate(p, keyboard: kb, night: night, digitalClock: digital)
-                if !night, leavingMac, p.lighting?.source != .mac { ProfileSwitch.relight(p, keyboard: kb) }
-                if neutralise, !NeutralisedProfiles.contains(id), kb.neutraliseKeyActions() {
-                    NeutralisedProfiles.mark(id)
-                }
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    if self.config.selectedProfile == id, p.lighting?.source == .mac {
-                        if NightMode.active {
-                            self.playerPausedForNight = true
-                        } else {
-                            self.startPlayer()
-                        }
-                    }
-                    self.report(tr(byFrontApp ? "status.profileActivatedFrontApp" : "status.profileActivated", p.title))
-                    if !self.daemonRunning { self.refreshDevice() }
-                }
+        DaemonController.shared.perform({ [weak self] ctx in
+            ProfileSwitch.activate(p, keyboard: ctx.keyboard, night: night, digitalClock: digital)
+            if !night, leavingMac, p.lighting?.source != .mac {
+                ProfileSwitch.relight(p, keyboard: ctx.keyboard)
             }
-        }
+            if neutralise, !NeutralisedProfiles.contains(id), ctx.keyboard.neutraliseKeyActions() {
+                NeutralisedProfiles.mark(id)
+            }
+            ctx.profile = id
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.config.selectedProfile == id, p.lighting?.source == .mac {
+                    self.startPlayer()
+                }
+                self.report(tr(byFrontApp ? "status.profileActivatedFrontApp" : "status.profileActivated", p.title))
+            }
+        }, onUnavailable: { [weak self] in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.config.selectedProfile == id, p.lighting?.source == .mac {
+                    self.startPlayer()
+                }
+                self.report(tr(byFrontApp ? "status.profileActivatedFrontApp" : "status.profileActivated", p.title))
+            }
+        })
     }
 
     func newProfile(id: Int) -> ProfileConfig {
@@ -93,27 +87,15 @@ extension EverestModel {
 
     var canAddProfile: Bool { config.profiles.count < ProfileSwitch.maxProfiles }
 
-    /// The current profile has something on its DisplayPad keys worth copying.
-    var hasPadKeys: Bool {
-        config.padButtons.contains { $0.action.type != .noAction || $0.iconPath != nil || $0.live != nil }
-    }
-
-    /// `copyPad`: start with the DisplayPad keys of the current profile
-    /// instead of twelve blank ones.
-    func addProfile(copyPad: Bool = false) {
+    func addProfile() {
         guard let id = (1...ProfileSwitch.maxProfiles).first(where: { config.profileIndex($0) == nil }) else { return }
-        var p = newProfile(id: id)
-        if copyPad { p.pad = config.padButtons }
+        let p = newProfile(id: id)
         config.profiles.append(p)
         config.profiles.sort { $0.id < $1.id }
         persist()
-        if daemonRunning {
-            // The daemon sees the new profile in the config, sets it up on the
-            // keyboard (about 15 s) and leaves the keyboard on it.
-            load(profile: id)
-        } else {
-            switchProfile(to: id)
-        }
+        // The worker sees the new profile in the config, sets it up on the
+        // keyboard (about 15 s) and leaves the keyboard on it.
+        load(profile: id)
     }
 
     /// D1–D4 presses ignored on the active profile.
@@ -125,7 +107,7 @@ extension EverestModel {
     func setDialBrightness(_ percent: Int?) {
         let id = config.selectedProfile
         updateProfile(id) { $0.dialBrightness = percent }
-        applyProfileDisplays(id: id, okMessage: tr("displays.brightness.saved"), failMessage: tr("displays.brightness.failed"))
+        report(tr("displays.brightness.saved"))
     }
 
     /// D1–D4 screens fixed brightness on the active profile (`nil` = follow lighting).
@@ -135,24 +117,7 @@ extension EverestModel {
             $0.dScreensBrightness = percent
             $0.dScreensOff = (percent == 0) ? true : nil
         }
-        applyProfileDisplays(id: id, okMessage: tr("displays.brightness.saved"), failMessage: tr("displays.brightness.failed"))
-    }
-
-    private func applyProfileDisplays(id: Int, okMessage: String, failMessage: String) {
-        guard let i = config.profileIndex(id) else { return }
-        let profile = config.profiles[i]
-        // At night or while the daemon owns the vendor channel, let the daemon
-        // apply the reloaded config instead of sending competing `11 14` writes.
-        if NightMode.active || daemonActive {
-            report(okMessage)
-            return
-        }
-        let dial = profile.dialDisplayByte
-        let numpad = profile.numpadDisplayByte
-        runDevice(tr("status.applying")) { kb in
-            let read = kb.setProfileDisplays(profile: id, dial: dial, numpad: numpad)
-            return read == nil ? failMessage : okMessage
-        }
+        report(tr("displays.brightness.saved"))
     }
 
     func updateProfile(_ id: Int, _ mutate: (inout ProfileConfig) -> Void) {
@@ -172,15 +137,10 @@ extension EverestModel {
         if wasActive { switchProfile(to: config.defaultProfile) }
         // As Base Camp (ResetProfileWiseNumpadPic(id, 15)): that profile's
         // D1–D4 pictures back to the factory ones in the keyboard; the
-        // daemon hides it on the dial when it reloads the config.
-        device.async {
-            LedPlayer.waitForStopped()
-            KeyboardLock.withLock(timeout: 15) {
-                NeutralisedProfiles.forget(id)
-                guard let kb = try? Keyboard() else { return }
-                defer { kb.close() }
-                kb.send(Proto.resetNumpadPics(0x0F, slot: id))
-            }
+        // worker hides it on the dial when it reloads the config.
+        DaemonController.shared.perform { ctx in
+            NeutralisedProfiles.forget(id)
+            ctx.keyboard.send(Proto.resetNumpadPics(0x0F, slot: id))
         }
         report(tr("status.profileRemoved", id))
     }
@@ -206,8 +166,8 @@ extension EverestModel {
         guard windowShown else { return }
         let frame: LedRenderer.Frame
         let t = Date().timeIntervalSinceReferenceDate
-        if let player {
-            frame = player.snapshot()
+        if source == .mac && playing && !NightMode.active && connected {
+            frame = DaemonController.shared.ledSnapshot()
         } else if source == .firmware {
             frame = LedRenderer.render(firmwareLighting, time: t)
         } else {
@@ -221,11 +181,9 @@ extension EverestModel {
 
     func stopEverything() {
         quitting = true
-        player?.stop()
-        player = nil
         playing = false
-        daemonProcess?.terminate()
-        daemonProcess = nil
+        daemonRunning = false
+        DaemonController.shared.stop(wait: true)
         persistLighting()
     }
 }

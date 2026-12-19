@@ -24,16 +24,45 @@ import IOKit.pwr_mgt
 /// A night begun before the last restart is not enforced (the daemon ends
 /// it as it starts).
 enum NightScreens {
+    private static let lock = NSLock()
+    private static var generation: UInt64 = 0
+    private static var active = false
+    private static var customLog: ((String) -> Void)?
+
     private static func log(_ s: String) {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        stderr("\(f.string(from: Date())) screens: \(s)")
+        let handler = lock.withLock { customLog }
+        if let handler {
+            handler("screens: \(s)")
+        } else {
+            let f = DateFormatter()
+            f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+            stderr("\(f.string(from: Date())) screens: \(s)")
+        }
     }
 
-    static func start() {
-        let t = Thread { run() }
+    static func start(log: ((String) -> Void)? = nil) {
+        let gen: UInt64? = lock.withLock {
+            if let log { customLog = log }
+            guard !active else { return nil }
+            active = true
+            generation &+= 1
+            return generation
+        }
+        guard let gen else { return }
+        let t = Thread { run(gen: gen) }
         t.name = "NightScreens"
         t.start()
+    }
+
+    static func stop() {
+        lock.withLock {
+            active = false
+            generation &+= 1
+        }
+    }
+
+    private static func isRunning(_ gen: UInt64) -> Bool {
+        lock.withLock { active && generation == gen }
     }
 
     enum Step: Equatable { case none, wake, blackOut, restore, restoreAndSleep }
@@ -71,7 +100,7 @@ enum NightScreens {
         return inputSinceEnd == false
     }
 
-    private static func run() {
+    private static func run(gen: UInt64) {
         var nightSince: Date?
         var displays = true
         var configStamp: Date?
@@ -89,7 +118,15 @@ enum NightScreens {
             log("screens no longer held on (\(why))")
         }
 
-        while true {
+        defer {
+            releaseHold("stopped")
+            if blackedOut { CGDisplayRestoreColorSyncSettings() }
+            lock.withLock {
+                if generation == gen { active = false }
+            }
+        }
+
+        while isRunning(gen) {
             autoreleasepool {
                 let now = Date()
                 let state = NightMode.read()

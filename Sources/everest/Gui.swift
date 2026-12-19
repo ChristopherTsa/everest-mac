@@ -278,7 +278,6 @@ struct RootView: View {
         case .lighting: LightingPage(model: model)
         case .displays: DisplaysPage(model: model)
         case .buttons: ButtonsPage(model: model)
-        case .displaypad: DisplayPadPage(model: model)
         case .keyboard: KeyboardLayoutPage(model: model)
         case .system: SystemPage(model: model)
         }
@@ -446,51 +445,17 @@ struct DeviceCard: View {
                 Label(tr("night.active"), systemImage: "moon.fill")
                     .font(.ui(11, .semibold)).foregroundStyle(Theme.indigo)
             }
-            HStack(spacing: 6) {
-                StatusDot(on: model.daemonActive, color: Theme.indigo)
-                Text(model.daemonActive ? tr("daemon.keysActive") : tr("daemon.stopped"))
-                    .font(.ui(11))
-                    .foregroundStyle(Theme.textTertiary)
-            }
-            if model.padConnected { pad }
-        }
-        .padding(12)
-        .background(SurfaceBackground(radius: 12, fill: Color.white.opacity(0.04)))
-    }
-
-    /// The DisplayPad, listed like the keyboard while it is plugged in: its
-    /// name (or why it is left alone), then firmware and brightness.
-    private var pad: some View {
-        let status = model.padState?.status
-        let line: String
-        switch status {
-        case .unsupported: line = tr("pad.unsupported", model.padState?.firmware ?? "?")
-        case .noAnswer: line = tr("pad.noAnswer")
-        case .stalled: line = tr("pad.stalled")
-        default: line = tr("section.displaypad.title")
-        }
-        return VStack(alignment: .leading, spacing: 10) {
-            Text(line)
-                .font(.ui(11))
-                .foregroundStyle(status == nil || status == .connected ? Theme.textSecondary : Theme.amber)
-                .lineLimit(1)
-            HStack(spacing: 6) {
-                Self.miniStat(tr("device.firmware"), model.padState?.firmware ?? "—")
-                Self.miniStat(tr("pad.brightness"), "\(model.config.padBrightness) %")
-            }
-            // The orange line above already says when the pad is not answering
-            // (a stalled pad still answers: its keys work).
-            if !model.daemonActive || status == nil || status == .connected || status == .stalled {
+            if model.daemonActive {
                 HStack(spacing: 6) {
-                    StatusDot(on: model.daemonActive, color: Theme.indigo)
-                    Text(model.daemonActive ? tr("pad.keysActive") : tr("daemon.stopped"))
+                    StatusDot(on: true, color: Theme.indigo)
+                    Text(tr("daemon.keysActive"))
                         .font(.ui(11))
                         .foregroundStyle(Theme.textTertiary)
                 }
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture { model.section = .displaypad }
+        .padding(12)
+        .background(SurfaceBackground(radius: 12, fill: Color.white.opacity(0.04)))
     }
 
     private static func miniStat(_ title: String, _ value: String) -> some View {

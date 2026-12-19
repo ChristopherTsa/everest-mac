@@ -15,7 +15,9 @@ enum DialVolume {
 
     private static let lock = NSLock()
     private static var onVolumeMenu = false
-    private static var started = false
+    private static var running = false
+    private static var generation: UInt64 = 0
+    nonisolated(unsafe) private static var runLoop: CFRunLoop?
     nonisolated(unsafe) private static var port: CFMachPort?
 
     /// The daemon's keyboard session: true while the dial shows its Volume
@@ -23,14 +25,26 @@ enum DialVolume {
     static func setActive(_ on: Bool) { lock.withLock { onVolumeMenu = on } }
     static var isActive: Bool { lock.withLock { onVolumeMenu } }
 
-    /// Once per process: the tap runs on its own thread for the daemon's life.
+    /// Start the event tap on its own thread. Safe to call again after `stop()`
+    /// (for example once Accessibility permission has been granted).
     static func start(log: @escaping (String) -> Void) {
-        let first = lock.withLock { () -> Bool in
-            defer { started = true }
-            return !started
+        let gen: UInt64? = lock.withLock {
+            guard !running else { return nil }
+            running = true
+            generation &+= 1
+            return generation
         }
-        guard first else { return }
+        guard let gen else { return }
         let thread = Thread {
+            defer {
+                lock.withLock {
+                    if generation == gen {
+                        running = false
+                        runLoop = nil
+                        port = nil
+                    }
+                }
+            }
             // NX_SYSDEFINED (14): media keys arrive as system-defined events.
             let mask = CGEventMask(1) << 14
             guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
@@ -39,14 +53,39 @@ enum DialVolume {
                 log("dial volume: no Accessibility access, the volume keys keep macOS's steps")
                 return
             }
-            port = tap
+            let rl = CFRunLoopGetCurrent()
+            let stillActive: Bool = lock.withLock {
+                guard running && generation == gen else { return false }
+                port = tap
+                runLoop = rl
+                return true
+            }
+            guard stillActive else {
+                CFMachPortInvalidate(tap)
+                return
+            }
             let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
-            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+            CFRunLoopAddSource(rl, source, .commonModes)
             CGEvent.tapEnable(tap: tap, enable: true)
             CFRunLoopRun()
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFRunLoopRemoveSource(rl, source, .commonModes)
+            CFMachPortInvalidate(tap)
         }
         thread.name = "everest.dial-volume"
         thread.start()
+    }
+
+    static func stop() {
+        let rl: CFRunLoop? = lock.withLock {
+            onVolumeMenu = false
+            running = false
+            generation &+= 1
+            let current = runLoop
+            runLoop = nil
+            return current
+        }
+        if let rl { CFRunLoopStop(rl) }
     }
 
     /// `NX_KEYTYPE_SOUND_UP` / `NX_KEYTYPE_SOUND_DOWN` (IOKit ev_keymap.h).

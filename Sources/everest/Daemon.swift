@@ -148,57 +148,275 @@ enum FlashBusy {
     }
 }
 
-/// Button listener: keeps the vendor channel alive, turns display-key presses
-/// into actions, keeps the clock in sync and (optionally) pushes monitor
-/// values to the dial. It survives the keyboard being unplugged: the HID
-/// session is dropped and reopened as soon as the keyboard is back.
-enum Daemon {
-    private static func log(_ s: String) {
+/// Thread-safe daemon logger: writes to `stderr` for CLI `everest listen`,
+/// or appends to `~/.config/everest-mac/daemon.log` (rotating at 512 KB)
+/// when running in-process inside `Everest.app`.
+final class DaemonLog {
+    static let maxBytes = 512_000
+    static var fileURL: URL { Config.directory.appendingPathComponent("daemon.log") }
+    static var previousURL: URL { Config.directory.appendingPathComponent("daemon.log.1") }
+
+    private let lock = NSLock()
+    private let toFile: Bool
+    private let targetURL: URL
+    private let rotatedURL: URL
+    private let maxBytes: Int
+    private var handle: FileHandle?
+    private let formatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        stderr("\(f.string(from: Date())) \(s)")
+        return f
+    }()
+
+    init(toFile: Bool, fileURL: URL? = nil, previousURL: URL? = nil, maxBytes: Int = DaemonLog.maxBytes) {
+        self.toFile = toFile
+        self.targetURL = fileURL ?? Self.fileURL
+        self.rotatedURL = previousURL ?? Self.previousURL
+        self.maxBytes = maxBytes
+        if toFile { openFile(rotateIfNeeded: true) }
     }
 
-    /// Exit status when another listener already runs (the app waits and
-    /// tries again rather than restarting at once).
-    static let alreadyRunning: Int32 = 75
+    private func openFile(rotateIfNeeded: Bool) {
+        try? FileManager.default.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let url = targetURL
+        if rotateIfNeeded,
+           let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int,
+           size > maxBytes {
+            try? FileManager.default.removeItem(at: rotatedURL)
+            try? FileManager.default.moveItem(at: url, to: rotatedURL)
+        }
+        if !FileManager.default.fileExists(atPath: url.path) {
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+        }
+        handle = try? FileHandle(forWritingTo: url)
+        _ = try? handle?.seekToEnd()
+    }
 
-    /// Held for the life of the process: two listeners would run every
-    /// action twice.
-    private static var lockFD: Int32 = -1
+    func write(_ message: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        let line = "\(formatter.string(from: Date())) \(message)\n"
+        if !toFile {
+            FileHandle.standardError.write(Data(line.utf8))
+            return
+        }
+        if handle == nil { openFile(rotateIfNeeded: false) }
+        handle?.write(Data(line.utf8))
+    }
 
-    private static func takeLock() -> Bool {
+    func close() {
+        lock.lock()
+        try? handle?.close()
+        handle = nil
+        lock.unlock()
+    }
+
+    deinit { close() }
+}
+
+/// Single-owner controller for the keyboard vendor HID channel,
+/// night-screen watcher, and dial-volume tap.
+///
+/// Runs in-process inside `Everest.app` (one process, one open `Keyboard`
+/// handle on one dedicated thread whose `CFRunLoop` owns IOKit's input
+/// callbacks) and is also the engine behind standalone `everest listen`.
+final class DaemonController {
+    static let shared = DaemonController()
+
+    struct Hooks {
+        var onState: ((KeyboardState) -> Void)?
+        var onProfile: ((Int) -> Void)?
+        var onMetrics: ((MetricsSample) -> Void)?
+    }
+
+    struct SessionContext {
+        let keyboard: Keyboard
+        var profile: Int
+        var snapshot: KeyboardState
+    }
+
+    private enum Command {
+        case session(work: (inout SessionContext) -> Void, onUnavailable: (() -> Void)?)
+        case refresh(done: (() -> Void)?)
+        case recover(done: (Bool) -> Void)
+    }
+
+    private let stateLock = NSLock()
+    private var _running = false
+    private var generation: UInt64 = 0
+    private var hooks = Hooks()
+    private var logger: DaemonLog?
+    private var monitorModeActive = false
+    private var finishedSem: DispatchSemaphore?
+
+    // Command queue drained exclusively on the keyboard worker thread.
+    private let cmdLock = NSLock()
+    private var pendingCommands: [Command] = []
+    private var configDirty = false
+    private var retryNow = false
+
+    // Active session tracking for clean sleep handoff.
+    private let sessionLock = NSLock()
+    private var inSession = false
+    private var sleepWaiter: DispatchSemaphore?
+
+    // In-process Mac-rendered RGB effect state (streamed on the single open kb).
+    private let ledLock = NSLock()
+    private var macEffect: LedEffect?
+    private var macEffectStart = Date()
+    private var lastLedFrame: LedRenderer.Frame = (
+        [RGB](repeating: .black, count: LedLayout.mainLedCount),
+        [RGB](repeating: .black, count: LedLayout.sideLedCount)
+    )
+
+    var isRunning: Bool { stateLock.withLock { _running } }
+
+    func ledSnapshot() -> LedRenderer.Frame {
+        ledLock.withLock { lastLedFrame }
+    }
+
+    var hasMacEffect: Bool {
+        ledLock.withLock { macEffect != nil }
+    }
+
+    func setMacEffect(_ effect: LedEffect?) {
+        ledLock.withLock {
+            let wasNil = macEffect == nil
+            macEffect = effect
+            if effect != nil && wasNil { macEffectStart = Date() }
+        }
+    }
+
+    func updateMacEffect(_ effect: LedEffect) {
+        ledLock.withLock {
+            if macEffect != nil { macEffect = effect }
+        }
+    }
+
+    private func currentMacEffect() -> (effect: LedEffect, started: Date)? {
+        ledLock.withLock {
+            guard let eff = macEffect else { return nil }
+            return (eff, macEffectStart)
+        }
+    }
+
+    private func storeLedFrame(_ frame: LedRenderer.Frame) {
+        ledLock.withLock { lastLedFrame = frame }
+    }
+
+    func notifyConfigChanged() {
+        cmdLock.withLock { configDirty = true }
+    }
+
+    /// Execute `work` synchronously on the worker thread using the single open
+    /// `Keyboard` handle. Calls `onUnavailable` if the keyboard is currently
+    /// absent, sleeping, unreadable, or the daemon is stopped.
+    func perform(_ work: @escaping (inout SessionContext) -> Void, onUnavailable: (() -> Void)? = nil) {
+        guard isRunning else {
+            onUnavailable?()
+            return
+        }
+        cmdLock.withLock {
+            pendingCommands.append(.session(work: work, onUnavailable: onUnavailable))
+        }
+    }
+
+    /// Re-read state and board settings on the open handle, or wake the
+    /// reconnect loop immediately if currently disconnected/unreadable.
+    func requestRefresh(completion: (() -> Void)? = nil) {
+        guard isRunning else {
+            completion?()
+            return
+        }
+        cmdLock.withLock {
+            retryNow = true
+            pendingCommands.append(.refresh(done: completion))
+        }
+    }
+
+    /// Run `Keyboard.recover()` on the worker thread (works even when the
+    /// keyboard is currently unreadable).
+    func requestRecover(completion: @escaping (Bool) -> Void) {
+        guard isRunning else {
+            completion(false)
+            return
+        }
+        cmdLock.withLock {
+            retryNow = true
+            pendingCommands.append(.recover(done: completion))
+        }
+    }
+
+    /// Restart Accessibility-gated event taps in-process once macOS grants the
+    /// permission, without dropping the active keyboard HID session.
+    func restartAccessibilityTaps() {
+        guard isRunning else { return }
+        let (logFn, monitor) = stateLock.withLock { (logClosure(), monitorModeActive) }
+        DialVolume.stop()
+        DialVolume.start(log: logFn)
+        if monitor {
+            KeyRate.stop()
+            KeyRate.start(log: logFn)
+        }
+    }
+
+    private func logClosure() -> (String) -> Void {
+        let current = logger
+        return { msg in current?.write(msg) }
+    }
+
+    private func log(_ message: String) {
+        let current = stateLock.withLock { logger }
+        current?.write(message)
+    }
+
+    private func takeLock() -> Int32? {
         try? FileManager.default.createDirectory(at: Config.directory, withIntermediateDirectories: true)
-        lockFD = open(Config.directory.appendingPathComponent("listen.lock").path, O_CREAT | O_RDWR, 0o600)
-        return lockFD >= 0 && flock(lockFD, LOCK_EX | LOCK_NB) == 0
+        let fd = open(Config.directory.appendingPathComponent("listen.lock").path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { return nil }
+        if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+            return fd
+        }
+        close(fd)
+        return nil
     }
 
-    /// Started by the app: stop with it, so a crashed or force-quit app does
-    /// not leave an orphan listener behind.
-    private static var parentWatch: DispatchSourceProcess?
-
-    private static func exitWithParent(_ args: [String]) {
-        guard let i = args.firstIndex(of: "--parent-pid"), i + 1 < args.count,
-              let pid = pid_t(args[i + 1]) else { return }
-        if kill(pid, 0) != 0 { exit(0) }
-        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
-        source.setEventHandler { log("the app quit — stopping"); exit(0) }
-        source.resume()
-        parentWatch = source
-    }
-
-    static func run(_ args: [String]) {
-        let verbose = args.contains("--verbose")
-        exitWithParent(args)
-        guard takeLock() else {
-            log("another `everest listen` is already running — not starting a second one")
-            exit(alreadyRunning)
+    /// Start the daemon in-process on dedicated worker threads. Returns false
+    /// if another process already holds `listen.lock`.
+    @discardableResult
+    func start(logToFile: Bool, verbose: Bool = false,
+               promptAccessibility: Bool = false, hooks: Hooks = Hooks()) -> Bool {
+        // If a previous in-process stop is still winding down, wait briefly so
+        // its worker releases listen.lock cleanly before we re-acquire it.
+        let priorSem: DispatchSemaphore? = stateLock.withLock {
+            _running ? nil : finishedSem
+        }
+        if let priorSem {
+            _ = priorSem.wait(timeout: .now() + 0.5)
         }
 
-        // From the app the permission is shown in its own banner, so don't
-        // pop the system dialog again on every start.
-        if !ActionRunner.accessibilityGranted(prompt: !args.contains("--no-prompt")) {
-            log("""
+        let started: (gen: UInt64, fd: Int32, daemonLog: DaemonLog, logFn: (String) -> Void, done: DispatchSemaphore)? = stateLock.withLock {
+            if _running {
+                self.hooks = hooks
+                return nil
+            }
+            guard let fd = takeLock() else { return nil }
+            let daemonLog = DaemonLog(toFile: logToFile)
+            self.logger = daemonLog
+            self.hooks = hooks
+            _running = true
+            generation &+= 1
+            let done = DispatchSemaphore(value: 0)
+            self.finishedSem = done
+            return (generation, fd, daemonLog, { daemonLog.write($0) }, done)
+        }
+        guard let info = started else { return isRunning }
+
+        let gen = info.gen
+        let logFn = info.logFn
+
+        if !ActionRunner.accessibilityGranted(prompt: promptAccessibility) {
+            logFn("""
             warning: Accessibility permission is not granted to this program.
             Key presses and typed text will be silently dropped by macOS.
             Open System Settings > Privacy & Security > Accessibility and add
@@ -206,46 +424,117 @@ enum Daemon {
             """)
         }
 
-        signal(SIGINT) { _ in
-            stderr("\nStopping.")
-            exit(0)
-        }
-
-        // Profile keys (D1–D4 or the pad) hand their request to whoever owns
-        // the profile: the keyboard session below, or the pad thread.
-        ActionRunner.profileHandler = { ProfileRequest.post($0) }
-
         // A night begun before a restart is over.
-        if NightMode.endIfStale() { log("night mode from before the restart: ended") }
+        if NightMode.endIfStale() { logFn("night mode from before the restart: ended") }
 
-        // The DisplayPad is a device of its own, served on its own thread.
-        if !args.contains("--no-pad") { PadDaemon.start() }
-        // Night mode keeps the Mac's screens dark until the night key.
-        NightScreens.start()
-        // The dial's Volume menu: 2 % per notch, as the dial counts.
-        DialVolume.start(log: log)
+        NightScreens.start(log: logFn)
+        DialVolume.start(log: logFn)
 
-        // Track active session so PowerMonitor can wait briefly for `kb.close()`
-        // before acknowledging system sleep.
-        let sessionLock = NSLock()
-        var inSession = false
-        var sleepWaiter: DispatchSemaphore?
-
-        PowerMonitor.shared.start(log: log) {
-            let sem: DispatchSemaphore? = sessionLock.withLock {
-                guard inSession else { return nil }
+        PowerMonitor.shared.start(log: logFn) { [weak self] in
+            guard let self else { return }
+            let sem: DispatchSemaphore? = self.sessionLock.withLock {
+                guard self.inSession else { return nil }
                 let s = DispatchSemaphore(value: 0)
-                sleepWaiter = s
+                self.sleepWaiter = s
                 return s
             }
             _ = sem?.wait(timeout: .now() + 0.6)
-            sessionLock.withLock { sleepWaiter = nil }
+            self.sessionLock.withLock { self.sleepWaiter = nil }
         }
 
+        let thread = Thread { [weak self] in
+            defer {
+                self?.finishWorker(gen: gen, fd: info.fd, daemonLog: info.daemonLog)
+                info.done.signal()
+            }
+            self?.keyboardLoop(gen: gen, verbose: verbose)
+        }
+        thread.name = "everest.keyboard"
+        thread.start()
+        return true
+    }
+
+    func stop(wait: Bool = false) {
+        let sem: DispatchSemaphore? = stateLock.withLock {
+            guard _running else { return nil }
+            _running = false
+            generation &+= 1
+            return finishedSem
+        }
+        setMacEffect(nil)
+        PowerMonitor.shared.clearSleepHook()
+        NightScreens.stop()
+        DialVolume.stop()
+        KeyRate.stop()
+        failPendingCommands()
+        if wait, let sem {
+            _ = sem.wait(timeout: .now() + 2.5)
+        }
+    }
+
+    private func finishWorker(gen: UInt64, fd: Int32, daemonLog: DaemonLog) {
+        failPendingCommands()
+        KeyRate.stop()
+        DialVolume.setActive(false)
+        flock(fd, LOCK_UN)
+        close(fd)
+        daemonLog.close()
+        stateLock.withLock {
+            if generation == gen {
+                _running = false
+                finishedSem = nil
+                logger = nil
+            }
+        }
+    }
+
+    private func isActive(_ gen: UInt64) -> Bool {
+        stateLock.withLock { _running && generation == gen }
+    }
+
+    private func takeCommands() -> [Command] {
+        cmdLock.withLock {
+            let list = pendingCommands
+            pendingCommands.removeAll()
+            return list
+        }
+    }
+
+    private func hasCommands() -> Bool {
+        cmdLock.withLock { !pendingCommands.isEmpty || retryNow }
+    }
+
+    private func takeRetryNow() -> Bool {
+        cmdLock.withLock {
+            let v = retryNow
+            retryNow = false
+            return v
+        }
+    }
+
+    private func takeConfigDirty() -> Bool {
+        cmdLock.withLock {
+            let v = configDirty
+            configDirty = false
+            return v
+        }
+    }
+
+    private func failPendingCommands() {
+        for cmd in takeCommands() {
+            switch cmd {
+            case .session(_, let onUnavailable): onUnavailable?()
+            case .refresh(let done): done?()
+            case .recover(let done): done(false)
+            }
+        }
+    }
+
+    private func keyboardLoop(gen: UInt64, verbose: Bool) {
         var waiting: String?
-        // Settle once on fresh startup (e.g. launched by Hammerspoon 2 s after
-        // USB plug) and again after any unplug/replug, because the Everest Max
-        // MCU needs ~4–6 s after USB attach before its vendor channel answers.
+        // Settle once on fresh startup (e.g. launched by Hammerspoon right
+        // after USB plug) and again after any unplug/replug, because the
+        // Everest Max MCU needs ~4–6 s after USB attach before answering.
         var needsSettle = true
         var unreadableCount = 0
         var unreadableBackoff: TimeInterval = 3
@@ -259,6 +548,8 @@ enum Daemon {
             }
             lastPublished = state
             state.publish()
+            let onState = stateLock.withLock { hooks.onState }
+            onState?(state)
         }
 
         func publishSleeping() {
@@ -270,29 +561,62 @@ enum Daemon {
             publish(s)
         }
 
-        // Wait up to `seconds` in small slices so sleep or unplug interrupts immediately.
-        func settle(_ seconds: TimeInterval) -> Bool {
-            let until = Date().addingTimeInterval(seconds)
-            while Date() < until {
-                if PowerMonitor.shared.isPaused || !Keyboard.isPresent { return false }
-                Thread.sleep(forTimeInterval: min(0.2, max(0.02, until.timeIntervalSinceNow)))
+        func drainIdleCommands() -> Bool {
+            var shouldRetryNow = takeRetryNow()
+            for cmd in takeCommands() {
+                switch cmd {
+                case .session(_, let onUnavailable):
+                    onUnavailable?()
+                case .refresh(let done):
+                    unreadableCount = 0
+                    unreadableBackoff = 3
+                    waiting = nil
+                    shouldRetryNow = true
+                    done?()
+                case .recover(let done):
+                    let ok = KeyboardLock.withLock(timeout: 10) { () -> Bool in
+                        guard let kb = try? Keyboard(allowUnsupported: true) else { return false }
+                        defer { kb.close() }
+                        kb.recover()
+                        return true
+                    } ?? false
+                    unreadableCount = 0
+                    unreadableBackoff = 3
+                    waiting = nil
+                    shouldRetryNow = true
+                    done(ok)
+                }
             }
-            return !PowerMonitor.shared.isPaused && Keyboard.isPresent
+            return shouldRetryNow
         }
 
-        // This loop runs on the main thread with no run loop to drain
-        // autoreleased objects: each pass has its own pool, or every attempt
-        // and every session tick piles up for the life of the process.
-        while true { autoreleasepool {
+        // Sleep in small slices so stop, sleep, unplug, or a refresh/recover
+        // request wakes the loop promptly.
+        func waitIdle(_ seconds: TimeInterval, interruptOnPresenceChange: Bool = false) -> Bool {
+            let until = Date().addingTimeInterval(seconds)
+            let initialPresent = Keyboard.isPresent
+            while Date() < until && isActive(gen) {
+                if drainIdleCommands() { return true }
+                if PowerMonitor.shared.isPaused { return false }
+                if interruptOnPresenceChange && Keyboard.isPresent != initialPresent { return false }
+                Thread.sleep(forTimeInterval: min(0.15, max(0.02, until.timeIntervalSinceNow)))
+            }
+            return isActive(gen) && !PowerMonitor.shared.isPaused
+        }
+
+        while isActive(gen) { autoreleasepool {
+            _ = drainIdleCommands()
+            guard isActive(gen) else { return }
+
             if PowerMonitor.shared.isPaused {
                 publishSleeping()
                 unreadableCount = 0
                 unreadableBackoff = 3
-                Thread.sleep(forTimeInterval: 0.25)
+                Thread.sleep(forTimeInterval: 0.2)
                 return
             }
             if FlashBusy.active {
-                Thread.sleep(forTimeInterval: 0.5)
+                Thread.sleep(forTimeInterval: 0.3)
                 return
             }
             guard Keyboard.isPresent else {
@@ -302,47 +626,45 @@ enum Daemon {
                 needsSettle = true
                 unreadableCount = 0
                 unreadableBackoff = 3
-                Thread.sleep(forTimeInterval: 1)
+                _ = waitIdle(1.0, interruptOnPresenceChange: true)
                 return
             }
             // Give a freshly plugged keyboard time to initialise its MCU,
             // magnetic numpad, and media dock before opening the vendor channel.
             if needsSettle {
                 needsSettle = false
-                if !settle(2.0) { return }
+                if !waitIdle(2.0, interruptOnPresenceChange: true) { return }
+                if !Keyboard.isPresent || !isActive(gen) { return }
             }
 
             let kb: Keyboard
             do {
                 kb = try Keyboard()
             } catch {
-                // Not found, or found but on a firmware this code was not
-                // tested with: say which, once, and keep checking so that a
-                // replug after a firmware update is picked up.
                 switch error {
                 case Keyboard.OpenError.unsupportedFirmware(let v):
                     let why = "keyboard left alone — \(error)"
                     if waiting != why { log(why); waiting = why }
                     publish(KeyboardState(status: .unsupported, firmware: String(format: "%x", v)))
-                    Thread.sleep(forTimeInterval: 5)
+                    _ = waitIdle(5.0, interruptOnPresenceChange: true)
                 case Keyboard.OpenError.firmwareUnreadable:
                     unreadableCount += 1
                     // One quiet retry covers a keyboard still booting after
                     // USB attach without flashing the "firmware unreadable" screen.
                     if unreadableCount < 2 {
-                        Thread.sleep(forTimeInterval: 2)
+                        _ = waitIdle(2.0, interruptOnPresenceChange: true)
                         return
                     }
                     let why = "keyboard left alone — \(error)"
                     if waiting != why { log(why); waiting = why }
                     publish(KeyboardState(status: .unreadable))
-                    Thread.sleep(forTimeInterval: unreadableBackoff)
+                    _ = waitIdle(unreadableBackoff, interruptOnPresenceChange: true)
                     unreadableBackoff = min(10, unreadableBackoff + 2)
                 default:
                     let why = "keyboard not found — waiting for it"
                     if waiting != why { log(why); waiting = why }
                     publish(KeyboardState(status: .absent))
-                    Thread.sleep(forTimeInterval: 1)
+                    _ = waitIdle(1.0, interruptOnPresenceChange: true)
                 }
                 return
             }
@@ -351,15 +673,16 @@ enum Daemon {
             unreadableBackoff = 3
             log("keyboard connected")
             sessionLock.withLock { inSession = true }
-            let pausedForSleep = session(kb, verbose: verbose, publish: publish)
+            let pausedForSleep = runSession(kb, gen: gen, verbose: verbose, publish: publish)
             KeyRate.stop()
-            ActiveProfile.current = nil
+            stateLock.withLock { monitorModeActive = false }
             kb.close()
             sessionLock.withLock {
                 inSession = false
                 sleepWaiter?.signal()
                 sleepWaiter = nil
             }
+            guard isActive(gen) else { return }
             if pausedForSleep {
                 log("keyboard paused for system sleep")
                 publishSleeping()
@@ -369,16 +692,17 @@ enum Daemon {
                     publish(KeyboardState(status: .absent))
                     needsSettle = true
                 }
-                Thread.sleep(forTimeInterval: 1)
+                _ = waitIdle(1.0, interruptOnPresenceChange: true)
             }
         } }
     }
 
-    /// One connection's worth of work; returns true when paused for system
-    /// sleep, false when the keyboard stopped answering or was unplugged.
-    private static func session(_ kb: Keyboard, verbose: Bool, publish: (KeyboardState) -> Void) -> Bool {
+    /// One connection's worth of work on the single open `Keyboard` handle;
+    /// returns true when paused for system sleep, false when gone or stopped.
+    private func runSession(_ kb: Keyboard, gen: UInt64, verbose: Bool, publish: (KeyboardState) -> Void) -> Bool {
         var cfg = Config.load()
         let connectedAt = Date()
+        let logFn = stateLock.withLock { logClosure() }
 
         // The keyboard's own D1–D4 shortcuts would fire next to our actions.
         // Each neutralisation writes flash, so persist which profiles are
@@ -392,10 +716,6 @@ enum Daemon {
             }
         }
 
-        // A switch made on the keyboard (dial menu, profile key) lands on the
-        // slot saved in that profile's flash, which can be empty (255) or out
-        // of step with the app: the LEDs go dark until an effect is re-sent.
-        // Re-send the profile's built-in effect (see ProfileSwitch.relight).
         func relight(_ profile: Int) {
             guard let i = cfg.profileIndex(profile),
                   ProfileSwitch.relight(cfg.profiles[i], keyboard: kb) else { return }
@@ -432,18 +752,21 @@ enum Daemon {
         )
         publish(currentSnapshot)
 
-        // The keyboard's active profile — changed from the dial or by us.
-        // Night mode as last applied to the keyboard's lighting; nil after a
-        // profile change (switching profile restores the profile's lighting).
+        func notifyProfile(_ p: Int) {
+            ActiveProfileFile.write(p)
+            let onProfile = stateLock.withLock { hooks.onProfile }
+            onProfile?(p)
+        }
+
         var nightApplied: Bool? = false
         var profile = Int(kb.activeProfile ?? kb.currentProfile()) {
-            didSet { ActiveProfile.current = profile; ActiveProfileFile.write(profile); nightApplied = nil }
+            didSet {
+                notifyProfile(profile)
+                nightApplied = nil
+            }
         }
-        ActiveProfile.current = profile
-        ActiveProfileFile.write(profile)
-        // A night that ended with no session to see it (a restart, a crash)
-        // may have left the keyboard dark: run the morning steps. Checked
-        // before the dial mode and display writes below, which rewrite bytes.
+        notifyProfile(profile)
+
         var wasDarkRecovery = false
         if !NightMode.active {
             let own = cfg.profileIndex(profile).map { ProfileSwitch.slot(for: cfg.profiles[$0]) } ?? 0
@@ -455,17 +778,10 @@ enum Daemon {
                 wasDarkRecovery = true
             }
         }
-        // Night screens put back on (a dial mode switch from the app
-        // rewrites their bytes) are switched off again, three times a night.
         var displaysFixes = 0
-        // The dial and D1–D4 screens were darkened by a night and not put
-        // back on yet.
         var darkened = NightMode.active
-        // The daemon is the one process that sets profiles up (two at once
-        // wiped the keyboard). It may leave the keyboard on a new profile;
-        // sync `profile` before neutralising or applying display settings.
         let hadProfilesToSetUp = !ProfileSwitch.profilesNeedingSetUp(cfg, dockList: initialState?.dockProfiles ?? [], ready: ProfileSwitch.readyProfiles()).isEmpty
-        var profilesPrepared = ProfileSwitch.prepareProfiles(cfg, keyboard: kb, initialState: initialState, report: log)
+        var profilesPrepared = ProfileSwitch.prepareProfiles(cfg, keyboard: kb, initialState: initialState, report: logFn)
         if !profilesPrepared || hadProfilesToSetUp {
             if let actual = kb.knownProfile().map(Int.init), actual != profile {
                 profile = actual
@@ -502,23 +818,28 @@ enum Daemon {
         var pendingInitialClock = cfg.applyClockOnStart
         var lastClock = Date()
         var lastMetrics = Date.distantPast
-        // What the dial shows (FW_EXTEND_INFO byMMDockMenuIndex, `11 14` byte 6).
         var dockMenu: UInt8? = initialState.flatMap { $0.raw.count > 6 ? $0.raw[6] : nil }
         var lastSent: MetricsSample?
         var lastSentWrite = Date.distantPast
-        if cfg.monitorMode { KeyRate.start(log: log) }
+        stateLock.withLock { monitorModeActive = cfg.monitorMode }
+        if cfg.monitorMode { KeyRate.start(log: logFn) }
         var lastReply = Date()
         var lastDialFix = Date.distantPast
         var lastBrightnessRead = Date.distantPast
         var wasOnBrightnessMenu = false
         var lastDialBrightness: Int?
-        // D keys showing the cover of the track Spotify plays.
         var lastNowPlayingPoll = Date.distantPast
         var playing: NowPlaying.Track?
         var playingSince = Date()
-        var coverOnKey: [Int: String] = [:]   // profile * 10 + key → track id
+        var coverOnKey: [Int: String] = [:]
         var nowPlayingError: Int?
         var exitedForSleep = false
+
+        // Single-handle Mac LED frame streamer (replaces separate LedPlayer HID session).
+        var frameStream: FrameStream?
+        var lastFramePush = Date.distantPast
+        var frameFailures = 0
+        let frameInterval = 1.0 / 30.0
 
         log("listening — \(cfg.buttons(for: profile).enumerated().map { "D\($0.offset + 1): \($0.element.name ?? $0.element.action.type.rawValue)" }.joined(separator: ", "))")
 
@@ -527,6 +848,66 @@ enum Daemon {
         }
         var configStamp = configDate()
         var lastConfigCheck = Date()
+
+        func drainSessionCommands() {
+            _ = takeRetryNow()
+            let list = takeCommands()
+            guard !list.isEmpty else { return }
+            for cmd in list {
+                switch cmd {
+                case .session(let work, let onUnavailable):
+                    // Reset custom stream when a GUI write takes over (it will
+                    // re-prepare if a Mac effect is still active afterwards).
+                    frameStream = nil
+                    let acquired: Bool? = KeyboardLock.withLock(timeout: 30) { () -> Bool in
+                        var ctx = SessionContext(keyboard: kb, profile: profile, snapshot: currentSnapshot)
+                        work(&ctx)
+                        if ctx.profile != profile {
+                            profile = ctx.profile
+                        }
+                        if ctx.snapshot != currentSnapshot {
+                            currentSnapshot = ctx.snapshot
+                            currentSnapshot.updatedAt = Date().timeIntervalSince1970
+                            publish(currentSnapshot)
+                        }
+                        return true
+                    }
+                    if acquired == nil {
+                        onUnavailable?()
+                    } else {
+                        lastReply = Date()
+                    }
+                case .refresh(let done):
+                    _ = KeyboardLock.withLock(timeout: 10) { () -> Bool in
+                        if let st = kb.state() {
+                            if let modeName = st.knownDialMenuName { currentSnapshot.dialMode = modeName }
+                            if let ds = st.dialSettings { currentSnapshot.dialSettings = ds }
+                            if let arr = st.arrangement, let confirmed = debouncer.observe(arr) {
+                                AttachedFile.write(confirmed)
+                                currentSnapshot.arrangement = confirmed
+                            }
+                        }
+                        if let ind = kb.getIndicatorLed() { currentSnapshot.indicatorLedsOn = ind }
+                        if let gm = kb.getGameMode() { currentSnapshot.gameModeOptions = gm.rawValue }
+                        if let gms = kb.getGameModeStatus() { currentSnapshot.gameModeActive = gms }
+                        currentSnapshot.boardSettingsReadAt = Date().timeIntervalSince1970
+                        currentSnapshot.updatedAt = Date().timeIntervalSince1970
+                        publish(currentSnapshot)
+                        return true
+                    }
+                    lastReply = Date()
+                    done?()
+                case .recover(let done):
+                    frameStream = nil
+                    let ok = KeyboardLock.withLock(timeout: 10) { () -> Bool in
+                        kb.recover()
+                        return true
+                    } ?? false
+                    lastReply = Date()
+                    done(ok)
+                }
+            }
+        }
 
         func handlePacket(_ packet: [UInt8], now: Date) {
             if verbose {
@@ -545,8 +926,6 @@ enum Daemon {
                     currentSnapshot.dialSettings = ds
                     snapshotChanged = true
                 }
-                // Debounce attached-module changes so a transient wake/boot
-                // glitch does not rewrite `attached.json` or `config.json`.
                 if let a = st.arrangement, let confirmed = debouncer.observe(a) {
                     AttachedFile.write(confirmed)
                     currentSnapshot.arrangement = confirmed
@@ -559,19 +938,12 @@ enum Daemon {
                     publish(currentSnapshot)
                 }
             }
-            // Only in an actual night: at start, `nightApplied` is also
-            // true for a keyboard left dark by an ended night, so that the
-            // next check runs the morning steps.
             if nightApplied == true, packet.count >= 33, packet[0] == 0x11, packet[1] == 0x14,
                Proto.displayBytes(packet) != Proto.displaysOff, displaysFixes < 3, NightMode.active {
                 displaysFixes += 1
                 log("night mode: the keyboard's screens are on — dark again")
-                nightApplied = nil   // the night steps again, at the next check
+                nightApplied = nil
             }
-            // The dial falls back to the picture (the Mountain logo) after
-            // a power-up or its own screensaver. When the screensaver is off
-            // and the chosen mode is not the picture, put it back, at most
-            // every 10 s. Other modes picked on the dial itself are left alone.
             if packet[0] == 0x11, packet.count > 10, packet[1] == 0x14, !NightMode.active,
                (packet[10] & Proto.screensaverBit) == 0,
                DeviceState(raw: packet).mainMode == .image,
@@ -586,21 +958,21 @@ enum Daemon {
             if packet[0] == 0x11 && packet.count > 10 && packet[1] == 0x00, (1...5).contains(packet[10]) {
                 let p = Int(packet[10])
                 if p != profile {
+                    let wasStreamingMac = hasMacEffect
+                    setMacEffect(nil)
+                    frameStream = nil
                     profile = p
                     lastDialBrightness = nil
                     log("profile \(p) active (from the keyboard)")
                     neutralise(p)
                     if !NightMode.active {
-                        // Byte 11 is the active lighting slot. When it is
-                        // already the profile's (the app switched and sent the
-                        // effect), sending it again only makes the LEDs blink.
                         let reportedSlot = packet.count > 11 ? packet[11] : 0xFF
                         let wantedSlot = cfg.profileIndex(p).map { ProfileSwitch.slot(for: cfg.profiles[$0]) }
                         if let i = cfg.profileIndex(p), let raw = cfg.profiles[i].dialMode,
                            let mode = Proto.MainMode(rawValue: raw) {
                             kb.setMainMode(mode, digitalClock: isDigitalClock)
                         }
-                        if reportedSlot != wantedSlot { relight(p) }
+                        if wasStreamingMac || reportedSlot != wantedSlot { relight(p) }
                     }
                 }
             }
@@ -619,17 +991,26 @@ enum Daemon {
             lastButton = pressed
         }
 
-        // One pass of the session; false once the keyboard is gone or sleeping.
         func tick() -> Bool {
+            guard isActive(gen) else { return false }
             if PowerMonitor.shared.isPaused {
                 exitedForSleep = true
                 return false
             }
             if !Keyboard.isPresent { return false }
 
+            // Execute any queued in-process GUI commands immediately on the
+            // single open handle.
+            drainSessionCommands()
+            guard isActive(gen) else { return false }
+            if PowerMonitor.shared.isPaused {
+                exitedForSleep = true
+                return false
+            }
+
             let now = Date()
 
-            // A picture upload owns the channel: stay quiet until it is done.
+            // An external CLI picture upload owns the channel: stay quiet.
             if FlashBusy.active {
                 lastReply = now
                 Thread.sleep(forTimeInterval: 0.3)
@@ -678,6 +1059,7 @@ enum Daemon {
                 }
             }
 
+            guard isActive(gen) else { return false }
             if PowerMonitor.shared.isPaused {
                 exitedForSleep = true
                 return false
@@ -688,6 +1070,8 @@ enum Daemon {
                 lastFrontCheck = now
                 if let target = switcher.update(frontApp: AutoSwitcher.frontmostBundleID, current: profile, config: cfg),
                    let i = cfg.profileIndex(target) {
+                    setMacEffect(nil)
+                    frameStream = nil
                     ProfileSwitch.activate(cfg.profiles[i], keyboard: kb,
                                            night: NightMode.active, digitalClock: isDigitalClock)
                     profile = target
@@ -696,10 +1080,12 @@ enum Daemon {
                 }
             }
 
-            // A profile key was pressed (D1–D4 or the DisplayPad).
+            // A profile key was pressed (D1–D4, DisplayPad, or UI Test button).
             if let request = ProfileRequest.take(),
                let target = ProfileRequest.resolve(request, current: profile, config: cfg),
                let i = cfg.profileIndex(target), target != profile {
+                setMacEffect(nil)
+                frameStream = nil
                 ProfileSwitch.activate(cfg.profiles[i], keyboard: kb,
                                        night: NightMode.active, digitalClock: isDigitalClock)
                 profile = target
@@ -710,29 +1096,19 @@ enum Daemon {
             // The keyboard did not answer at connection: set profiles up now.
             if !profilesPrepared, now.timeIntervalSince(lastPrepareTry) >= 10 {
                 lastPrepareTry = now
-                profilesPrepared = ProfileSwitch.prepareProfiles(cfg, keyboard: kb, report: log)
-                lastReply = Date()   // a ~20 s set-up is not a silent keyboard
+                profilesPrepared = ProfileSwitch.prepareProfiles(cfg, keyboard: kb, report: logFn)
+                lastReply = Date()
             }
 
-            // Pick up button changes made in the app without a restart.
-            if now.timeIntervalSince(lastConfigCheck) >= 1 {
+            // Pick up config changes (immediately when notified by the GUI, or
+            // once a second for external edits) and Night Mode transitions.
+            let configWasDirty = takeConfigDirty()
+            if configWasDirty || now.timeIntervalSince(lastConfigCheck) >= 1 {
                 lastConfigCheck = now
-                // Night mode: the built-in "Off" lighting slot, then back to the
-                // profile's own slot. A slot switch only; nothing is saved.
                 let night = NightMode.active
-                // A plain profile change (not a night/morning transition) with
-                // a built-in effect: the switch above already put the
-                // profile's effect on. Switching the slot again here made the
-                // LEDs blink a second time.
-                // Mac-rendered profiles too: the app's LED player switches to
-                // slot 6 itself, and switching it here (3 tries of ~1.5 s)
-                // pulled the keyboard back when the dial had moved on.
                 if !night, nightApplied == nil, !darkened {
                     nightApplied = false
                 }
-                // Morning: the screens back on, retried until the keyboard
-                // takes it (nightApplied may have gone nil during the night on
-                // a profile change, which skipped this before).
                 if !night, darkened, nightApplied != nil, nightApplied == false {
                     if kb.setDisplayBytes(Proto.displayBrightnessBytes(for: cfg)) {
                         darkened = false
@@ -741,9 +1117,8 @@ enum Daemon {
                     }
                 }
                 if night != nightApplied {
+                    frameStream = nil
                     let own = cfg.profileIndex(profile).map { ProfileSwitch.slot(for: cfg.profiles[$0]) } ?? 0
-                    // At night the screens go dark, then the Off slot; in the
-                    // morning the screens come back, then the profile's slot.
                     let slot = night ? FirmwareLighting.Effect.off.slot : own
                     if night {
                         if !kb.setDisplays(off: true) { log("night mode: the keyboard did not switch its screens off") }
@@ -762,16 +1137,15 @@ enum Daemon {
                     nightApplied = night
                 }
                 let stamp = configDate()
-                if stamp != configStamp {
+                if configWasDirty || stamp != configStamp {
                     configStamp = stamp
                     let before = ProfileSwitch.dockProfiles(for: cfg)
                     let beforeDisplays = Proto.displayBrightnessBytes(for: cfg)
                     let beforeMonitor = cfg.monitorMode
                     cfg = Config.load()
                     log("config reloaded")
-                    // A profile added or removed in the app.
                     if ProfileSwitch.dockProfiles(for: cfg) != before {
-                        profilesPrepared = ProfileSwitch.prepareProfiles(cfg, keyboard: kb, report: log)
+                        profilesPrepared = ProfileSwitch.prepareProfiles(cfg, keyboard: kb, report: logFn)
                         lastReply = Date()
                     }
                     let wantedDisplays = Proto.displayBrightnessBytes(for: cfg)
@@ -781,17 +1155,53 @@ enum Daemon {
                         }
                     }
                     if cfg.monitorMode != beforeMonitor {
-                        if cfg.monitorMode { KeyRate.start(log: log) } else { KeyRate.stop() }
+                        stateLock.withLock { monitorModeActive = cfg.monitorMode }
+                        if cfg.monitorMode { KeyRate.start(log: logFn) } else { KeyRate.stop() }
                     }
                 }
             }
 
+            // Stream Mac-rendered RGB frames on the exact same handle when active.
+            var streamingMac = false
+            if let active = currentMacEffect(), !NightMode.active, !FlashBusy.active {
+                streamingMac = true
+                if frameStream == nil {
+                    let s = FrameStream(keyboard: kb)
+                    KeyboardLock.withLock(timeout: 5) {
+                        s.prepare()
+                        if let p = s.profile, Slot6Frame.needsSave(profile: Int(p), effect: active.effect) {
+                            s.push(LedRenderer.render(active.effect, time: 0))
+                            kb.send(FirmwareLighting.saveFlash(slot: 6), wait: 1.3)
+                            Slot6Frame.saved(profile: Int(p), effect: active.effect)
+                        }
+                    }
+                    frameStream = s
+                    frameFailures = 0
+                    lastReply = Date()
+                }
+                if let s = frameStream, Date().timeIntervalSince(lastFramePush) >= frameInterval {
+                    let frameNow = Date()
+                    lastFramePush = frameNow
+                    let frame = LedRenderer.render(active.effect, time: frameNow.timeIntervalSince(active.started))
+                    storeLedFrame(frame)
+                    if let ok = KeyboardLock.withLock(timeout: 0.25, { s.push(frame) }) {
+                        frameFailures = ok ? 0 : frameFailures + 1
+                        if frameFailures >= 5 { return false }
+                    }
+                }
+            } else if frameStream != nil {
+                frameStream = nil
+                frameFailures = 0
+            }
+
             // Passively drain any incoming events (D1–D4 `0x01` reports arrive
             // asynchronously on interrupt IN without sending any query).
+            let idleReadTimeout: TimeInterval = streamingMac ? 0.01 : 0.05
             var drained = false
-            while let packet = kb.takeHeldEvent() ?? kb.transport.read(timeout: drained ? 0.01 : 0.08) {
+            while let packet = kb.takeHeldEvent() ?? kb.transport.read(timeout: drained ? 0.005 : idleReadTimeout) {
                 drained = true
                 handlePacket(packet, now: Date())
+                if hasCommands() { break }
             }
 
             // The keyboard answers the 1 Hz keep-alive; silence for 6 s while
@@ -801,9 +1211,6 @@ enum Daemon {
             if cfg.monitorMode, now.timeIntervalSince(lastMetrics) >= 1.0 {
                 lastMetrics = now
                 let m = Metrics.latest()
-                // As Base Camp: only the value the dial shows (CPU 0x61, GPU
-                // 0x62, disk 0x63, network 0x64, RAM 0x65, APM 0x71); wait
-                // until the menu is known rather than broadcasting all five.
                 if let menu = dockMenu {
                     let values: [(menu: UInt8, index: UInt8, value: () -> Int)] = [
                         (0x61, 0, { Int(m.cpu) }), (0x62, 1, { Int(m.gpu) }), (0x63, 2, { Int(m.disk) }),
@@ -812,13 +1219,12 @@ enum Daemon {
                     for v in values where menu == v.menu {
                         kb.sendMetric(index: v.index, value: v.value())
                     }
-                    // As Base Camp: the volume only while the dial is on its
-                    // Volume menu (0x41).
                     if menu == Proto.volumeMenu, let v = m.volumeLevel { kb.sendVolume(v) }
                 }
-                // The app previews these, not values of its own sampling.
                 var sent = m
                 sent.apm = KeyRate.perMinute
+                let onMetrics = stateLock.withLock { hooks.onMetrics }
+                onMetrics?(sent)
                 if sent != lastSent || now.timeIntervalSince(lastSentWrite) >= 10 {
                     SentSample.publish(sent)
                     lastSent = sent
@@ -826,11 +1232,6 @@ enum Daemon {
                 }
             }
 
-            // The dial's Brightness menu changes the active effect's brightness
-            // in the keyboard itself. As Base Camp (ChangeEverestBrightness):
-            // read it back and keep it in the profile, or the next effect
-            // write or relight would put the old value back. Every second
-            // while on that menu, and once on leaving it.
             DialVolume.setActive(dockMenu == Proto.volumeMenu && !NightMode.active)
             let onBrightness = dockMenu == Proto.brightnessMenu
             if (onBrightness && now.timeIntervalSince(lastBrightnessRead) >= 1) || (wasOnBrightnessMenu && !onBrightness),
@@ -839,17 +1240,9 @@ enum Daemon {
                lighting.firmware.effect != .off {
                 lastBrightnessRead = now
                 let read = kb.effectLightness(profile: UInt8(profile), slot: lighting.firmware.effect.slot)
-                // Kept once it holds still for a read (about 1 s): one
-                // config write per setting, not one per notch. The keyboard
-                // keeps the level itself (firmware 57.24.20), as with Base
-                // Camp, which only updates its own copy.
                 let settled = read != nil && (read == lastDialBrightness || !onBrightness)
                 lastDialBrightness = read
                 if settled, let v = read, v != Int(lighting.firmware.brightness.rounded()) {
-                    // Saved into a fresh copy of the file, not this one
-                    // (reloaded once a second): saving this copy would undo
-                    // an edit the app made since. The usual reload then picks
-                    // the file up, with its own steps for whatever changed.
                     var fresh = Config.load()
                     if let j = fresh.profileIndex(profile), fresh.profiles[j].lighting?.source == .firmware,
                        var fw = fresh.profiles[j].lighting?.firmware {
@@ -863,15 +1256,6 @@ enum Daemon {
             }
             wasOnBrightnessMenu = onBrightness
 
-            // As Base Camp's Spotify "Display on key" option: the key's
-            // picture follows the track (cover, title, artist…). It is
-            // written to the key's flash, so only once the track has played
-            // 4 s (skipping through tracks writes nothing), once per track,
-            // style and key, and only on the active profile (another
-            // profile's keys follow when it becomes active).
-            // A key that stopped following Spotify (option off, another
-            // picture chosen) has to be sent the track again when it follows
-            // it once more, even during the same track.
             coverOnKey = coverOnKey.filter { slot, _ in
                 cfg.profileIndex(slot / 10).map { i in
                     let k = slot % 10
@@ -900,8 +1284,6 @@ enum Daemon {
                         k < 4 && b.nowPlaying == true ? (k, b.nowPlayingStyle ?? .cover) : nil
                     }
                 } ?? []
-                // With or without its cover: a title shown after a failed
-                // download is replaced once a later try gets the cover.
                 func shown(_ track: NowPlaying.Track, _ style: NowPlaying.Style) -> String {
                     let withCover = style.usesCover && NowPlaying.coverTrack == track.id
                     return "\(track.id)|\(style.rawValue)|\(withCover ? 1 : 0)"
@@ -909,12 +1291,10 @@ enum Daemon {
                 if let track = playing, now.timeIntervalSince(playingSince) >= 4 {
                     let pending = keys.filter { coverOnKey[profile * 10 + $0.index] != shown(track, $0.style) }
                     if !pending.isEmpty, pending.contains(where: { $0.style.usesCover }), !NowPlaying.coverSettled(track) {
-                        NowPlaying.fetchCover(track, log: log)
+                        NowPlaying.fetchCover(track, log: logFn)
                     } else if !pending.isEmpty {
                         let cover = NowPlaying.cover(of: track)
                         for key in pending {
-                            // Not tried again for this track if it fails: the
-                            // next track (or a reconnect) has another go.
                             coverOnKey[profile * 10 + key.index] = shown(track, key.style)
                             guard let image = NowPlaying.render(key.style, track: track, cover: cover),
                                   let bytes = try? ImageTools.rgb565(image: image, width: Keyboard.iconW, height: Keyboard.iconH) else {
@@ -922,11 +1302,16 @@ enum Daemon {
                                 continue
                             }
                             NowPlaying.savePreview(image, style: key.style)
-                            do {
-                                try kb.uploadIcon(button: key.index, image: bytes, slot: profile)
-                                log("D\(key.index + 1): \(key.style.rawValue) of the track Spotify plays")
-                            } catch {
-                                log("D\(key.index + 1): track picture not sent — \(error.localizedDescription)")
+                            _ = KeyboardLock.withLock(timeout: 30) { () -> Bool in
+                                FlashBusy.set()
+                                defer { FlashBusy.clear() }
+                                do {
+                                    try kb.uploadIcon(button: key.index, image: bytes, slot: profile)
+                                    log("D\(key.index + 1): \(key.style.rawValue) of the track Spotify plays")
+                                } catch {
+                                    log("D\(key.index + 1): track picture not sent — \(error.localizedDescription)")
+                                }
+                                return true
                             }
                         }
                         lastReply = Date()
@@ -950,6 +1335,63 @@ enum Daemon {
         while autoreleasepool(invoking: tick) {}
         DialVolume.setActive(false)
         return exitedForSleep
+    }
+}
+
+/// CLI entrypoint (`everest listen`) and `everest sniff`.
+enum Daemon {
+    private static func log(_ s: String) {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        stderr("\(f.string(from: Date())) \(s)")
+    }
+
+    /// Exit status when another listener already runs.
+    static let alreadyRunning: Int32 = 75
+
+    private static var parentWatch: DispatchSourceProcess?
+
+    private static func exitWithParent(_ args: [String]) {
+        guard let i = args.firstIndex(of: "--parent-pid"), i + 1 < args.count,
+              let pid = pid_t(args[i + 1]) else { return }
+        if kill(pid, 0) != 0 { exit(0) }
+        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
+        source.setEventHandler {
+            log("the app quit — stopping")
+            DaemonController.shared.stop(wait: true)
+            exit(0)
+        }
+        source.resume()
+        parentWatch = source
+    }
+
+    static func run(_ args: [String]) {
+        exitWithParent(args)
+        ActionRunner.profileHandler = { ProfileRequest.post($0) }
+
+        guard DaemonController.shared.start(
+            logToFile: false,
+            verbose: args.contains("--verbose"),
+            promptAccessibility: !args.contains("--no-prompt")
+        ) else {
+            log("another `everest listen` is already running — not starting a second one")
+            exit(alreadyRunning)
+        }
+
+        signal(SIGINT) { _ in
+            stderr("\nStopping.")
+            DaemonController.shared.stop(wait: true)
+            exit(0)
+        }
+        signal(SIGTERM) { _ in
+            DaemonController.shared.stop(wait: true)
+            exit(0)
+        }
+
+        // Keep the CLI process alive while DaemonController runs its workers.
+        while DaemonController.shared.isRunning {
+            Thread.sleep(forTimeInterval: 0.5)
+        }
     }
 
     /// `everest sniff [seconds]` — raw packet dump, for reverse engineering

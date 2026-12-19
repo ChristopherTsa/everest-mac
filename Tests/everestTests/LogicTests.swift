@@ -579,14 +579,21 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(ActionKind.startValue(.multi), "[]")
     }
 
-    func testARemovedLiveValueLeavesTheKeyReadable() throws {
+    func testLegacyDisplayPadFieldsAreIgnoredOnDecode() throws {
         let json = #"{"name":"MRR","action":{"type":"url","value":"https://example.com"},"live":"mrr"}"#
         let b = try JSONDecoder().decode(ButtonConfig.self, from: Data(json.utf8))
-        XCTAssertNil(b.live)
         XCTAssertEqual(b.name, "MRR")
         XCTAssertEqual(b.action.type, .url)
-        let cpu = try JSONDecoder().decode(ButtonConfig.self, from: Data(#"{"action":{"type":"none","value":""},"live":"cpu"}"#.utf8))
-        XCTAssertEqual(cpu.live, .cpu)
+
+        var raw = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Config())) as! [String: Any]
+        raw["padBrightness"] = 80
+        var profiles = raw["profiles"] as! [[String: Any]]
+        profiles[0]["pad"] = [["action": ["type": "none", "value": ""], "live": "cpu"]]
+        raw["profiles"] = profiles
+        let data = try JSONSerialization.data(withJSONObject: raw)
+        let cfg = try JSONDecoder().decode(Config.self, from: data)
+        XCTAssertEqual(cfg.profiles.count, 1)
+        XCTAssertEqual(cfg.profiles[0].id, 1)
     }
 
     // MARK: Connection stability (power, debounce, channel lock, state)
@@ -742,5 +749,71 @@ final class LogicTests: XCTestCase {
         NeutralisedProfiles.forgetRemoved(cfg)
         XCTAssertTrue(NeutralisedProfiles.contains(1))
         XCTAssertFalse(NeutralisedProfiles.contains(3))
+    }
+
+    func testDaemonLogWritesAndRotates() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("everest-log-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("daemon.log")
+        let prev = dir.appendingPathComponent("daemon.log.1")
+
+        let log1 = DaemonLog(toFile: true, fileURL: file, previousURL: prev, maxBytes: 40)
+        log1.write("first line that exceeds forty bytes easily for rotation")
+        log1.close()
+
+        let content1 = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(content1.contains("first line that exceeds forty bytes"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: prev.path))
+
+        // Re-opening when file > maxBytes rotates current log to daemon.log.1.
+        let log2 = DaemonLog(toFile: true, fileURL: file, previousURL: prev, maxBytes: 40)
+        log2.write("second run")
+        log2.close()
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: prev.path))
+        let prevContent = try String(contentsOf: prev, encoding: .utf8)
+        let curContent = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(prevContent.contains("first line"))
+        XCTAssertTrue(curContent.contains("second run"))
+        XCTAssertFalse(curContent.contains("first line"))
+    }
+
+    func testDaemonControllerStoppedCallbacksAndMacEffectState() {
+        let controller = DaemonController()
+        XCTAssertFalse(controller.isRunning)
+        XCTAssertFalse(controller.hasMacEffect)
+
+        var unavailableCalled = false
+        var workCalled = false
+        controller.perform({ _ in workCalled = true }, onUnavailable: { unavailableCalled = true })
+        XCTAssertFalse(workCalled)
+        XCTAssertTrue(unavailableCalled)
+
+        var refreshDone = false
+        controller.requestRefresh { refreshDone = true }
+        XCTAssertTrue(refreshDone)
+
+        var recoverResult: Bool?
+        controller.requestRecover { recoverResult = $0 }
+        XCTAssertEqual(recoverResult, false)
+
+        // Mac effect state transitions without touching HID.
+        let fx1 = LedEffect(kind: .rainbow)
+        var fx2 = LedEffect(kind: .aurora)
+        fx2.brightness = 75
+        // updateMacEffect is a no-op when no effect is active.
+        controller.updateMacEffect(fx2)
+        XCTAssertFalse(controller.hasMacEffect)
+
+        controller.setMacEffect(fx1)
+        XCTAssertTrue(controller.hasMacEffect)
+        controller.updateMacEffect(fx2)
+        XCTAssertTrue(controller.hasMacEffect)
+        controller.setMacEffect(nil)
+        XCTAssertFalse(controller.hasMacEffect)
+
+        let snap = controller.ledSnapshot()
+        XCTAssertEqual(snap.main.count, LedLayout.mainLedCount)
+        XCTAssertEqual(snap.side.count, LedLayout.sideLedCount)
     }
 }

@@ -400,6 +400,12 @@ final class PowerMonitor {
         IONotificationPortSetDispatchQueue(port, queue)
     }
 
+    func clearSleepHook() {
+        lock.lock()
+        sleepHook = nil
+        lock.unlock()
+    }
+
     var state: PowerStateMachine.State {
         let (hasDisplays, displayAwake) = Self.displayStatus()
         lock.lock()
